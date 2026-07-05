@@ -15,8 +15,10 @@ attempts/*.json
 build_logs/
 
 #Vibe coding
-prompts/
-prompts2/
-prompts3/
-build*.sh
+prompts
+prompts2
+prompts3
+build.sh
+build2.sh
+build3.sh
 completion.sh
