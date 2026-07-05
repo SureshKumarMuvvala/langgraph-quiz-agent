@@ -1,0 +1,14 @@
+# Design tokens — SINGLE SOURCE OF TRUTH for the app's base palette.
+# Streamlit reads [theme] to paint its own chrome (widgets, sidebar, buttons).
+# The SAME hex values are mirrored in src/ui_theme.py COLORS for the custom
+# HTML/CSS and the Plotly charts; do not hardcode colors anywhere else.
+#
+# Palette: a calm learning-app theme — deep indigo/violet primary on a near-white
+# canvas, a soft gray secondary surface, and dark-slate text.
+[theme]
+base = "light"
+primaryColor = "#4F46E5"            # indigo-600 — buttons, focus, primary accents
+backgroundColor = "#FBFBFE"         # near-white app canvas
+secondaryBackgroundColor = "#EEF1FA" # soft indigo-gray for cards / sidebar
+textColor = "#1E293B"               # dark slate
+font = "sans serif"

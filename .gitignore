@@ -19,3 +19,4 @@ prompts/
 prompts2/
 prompts3/
 build*.sh
+completion.sh

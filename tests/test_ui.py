@@ -130,7 +130,10 @@ def _click(at: AppTest, label: str) -> None:
 def test_app_loads_home_without_exception():
     at = AppTest.from_file(_APP, default_timeout=_TIMEOUT).run()
     assert not at.exception
-    assert any("LangGraph Quiz Agent" in t.value for t in at.title)
+    # Redesign: the title now lives in the hero HTML block (st.markdown), not an
+    # st.title, so assert on the rendered markdown rather than at.title.
+    home_markdown = " ".join(m.value for m in at.markdown)
+    assert "LangGraph Quiz Agent" in home_markdown
     # Provider selector now lives in the sidebar, not on Home.
     assert at.selectbox[0].options == ["anthropic", "openai"]
     # Home is lean: compact summary + Start button, but NOT the full checklist.
@@ -232,8 +235,12 @@ def test_results_view_shows_three_plus_three_recommendations():
         assert f"Video {i}" in markdown_blob
         assert f"Article {i}" in markdown_blob
 
-    # Failing banner surfaced as an error, not a stack trace.
-    assert any("FAILED" in e.value for e in at.error)
+    # Redesign: a fail is reframed supportively — the headline becomes the
+    # study-plan message (was "FAILED"), and the score text is still shown.
+    assert any("study plan" in h.value.lower() for h in at.header)
+    assert "55%" in markdown_blob  # score stat pill
+    # A slim danger banner still surfaces the fail as an st.error (no stack trace).
+    assert any("below the 70% pass mark" in e.value for e in at.error)
 
 
 def test_results_empty_video_section_shows_failure_notice_not_bare_header():
@@ -259,6 +266,49 @@ def test_results_empty_video_section_shows_failure_notice_not_bare_header():
     markdown_blob = " ".join(m.value for m in at.markdown)
     for i in range(3):
         assert f"Article {i}" in markdown_blob
+
+
+def _passing_results() -> dict:
+    """A passing submit_answers payload (no gaps, no recommendations)."""
+    return {
+        "attempt_number": 2,
+        "score": 0.85,
+        "passed": True,
+        "per_topic_accuracy": {"a": 1.0, "b": 0.7},
+        "gap_topics": [],
+        "gap_summary": "",
+        "wrong_questions": [],
+        "recommendations": [],
+        "search_errors": [],
+    }
+
+
+def test_results_pass_shows_pass_headline():
+    at = AppTest.from_file(_APP, default_timeout=_TIMEOUT)
+    at.session_state["view"] = "results"
+    at.session_state["results"] = _passing_results()
+    at.session_state["start_meta"] = {"enabled_topics": _ENABLED, "previous_gaps": []}
+    at.run()
+
+    assert not at.exception
+    # Redesign: passing shows a celebratory headline; score text still present.
+    assert any("Passed" in h.value for h in at.header)
+    markdown_blob = " ".join(m.value for m in at.markdown)
+    assert "85%" in markdown_blob
+
+
+def test_quiz_page_renders_topic_and_difficulty_chips(monkeypatch):
+    monkeypatch.setattr(service_module, "QuizService", _FakeService)
+    at = AppTest.from_file(_APP, default_timeout=_TIMEOUT).run()
+    _click(at, "Start quiz")
+    assert not at.exception
+    assert at.session_state["view"] == "quiz"
+
+    # Redesign: the question card header carries text-labelled chips. Chip text is
+    # emitted as HTML via st.markdown, so it shows up in the markdown blob.
+    markdown_blob = " ".join(m.value for m in at.markdown)
+    assert "conceptual" in markdown_blob      # difficulty chip
+    assert "Question 1 of 20" in markdown_blob  # counter chip
 
 
 def test_history_view_empty_state(monkeypatch):

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import streamlit as st
 
-from src import llm, ui_helpers
+from src import llm, ui_helpers, ui_theme
 from src.config import enabled_topics, load_config
 from src.service import QuizService
 
@@ -62,6 +62,8 @@ def _init_state() -> None:
     st.session_state.setdefault("q_index", 0)
     st.session_state.setdefault("start_meta", {})
     st.session_state.setdefault("results", None)
+    # Guards st.balloons() so a passing result celebrates once, not on every rerun.
+    st.session_state.setdefault("celebrated", False)
 
 
 def _reset_quiz() -> None:
@@ -72,6 +74,7 @@ def _reset_quiz() -> None:
     st.session_state.q_index = 0
     st.session_state.start_meta = {}
     st.session_state.results = None
+    st.session_state.celebrated = False
 
 
 # --------------------------------------------------------------------------- #
@@ -125,14 +128,14 @@ def _render_sidebar() -> None:
 # --------------------------------------------------------------------------- #
 # COURSE PROGRESS
 # --------------------------------------------------------------------------- #
-def _render_topic_group(header: str, rows: list[dict], icon: str) -> None:
-    """Render one grouped section of the progress checklist."""
+def _render_topic_group(header: str, rows: list[dict], done: bool) -> None:
+    """Render one grouped section of the progress checklist as tinted rows."""
     st.subheader(f"{header} ({len(rows)})")
     if not rows:
         st.caption("— none —")
         return
     for row in rows:
-        st.markdown(f"{icon} **{row['id']}** — {row['name']}")
+        ui_theme.render(ui_theme.progress_row(row["id"], row["name"], done))
 
 
 def _render_progress() -> None:
@@ -160,21 +163,29 @@ def _render_progress() -> None:
     )
 
     completed, not_covered = ui_helpers.topic_groups(config)
-    _render_topic_group("✅ Completed", completed, "✅")
-    _render_topic_group("⬜ Not yet covered", not_covered, "⬜")
+    _render_topic_group("✅ Completed", completed, done=True)
+    _render_topic_group("⬜ Not yet covered", not_covered, done=False)
 
 
 # --------------------------------------------------------------------------- #
 # HOME / START
 # --------------------------------------------------------------------------- #
 def _render_start() -> None:
-    """HOME: title, one-line summary, latest score, and the start button."""
-    st.title("🧠 LangGraph Quiz Agent")
-    st.caption(
-        "Quiz yourself on the LangGraph topics you've completed. Score below "
-        f"{PASS_THRESHOLD:.0%} and you'll get a targeted study plan."
+    """HOME: hero block, compact stat chips, and the primary start button.
+
+    The title text lives in the hero HTML (not an ``st.title``) so it can carry
+    the gradient treatment; the one-line completion summary stays an ``st.caption``
+    so it remains simple, unstyled, and easy to read at a glance.
+    """
+    ui_theme.render(
+        '<div class="qz-hero">'
+        '<div class="qz-hero__title">🧠 LangGraph Quiz Agent</div>'
+        '<p class="qz-hero__sub">Quiz yourself on the LangGraph topics you\'ve '
+        f"completed. Score below {PASS_THRESHOLD:.0%} and you'll get a targeted, "
+        "personalized study plan.</p></div>"
     )
 
+    config = None
     try:
         config = load_config()
     except Exception as exc:  # noqa: BLE001 — surface config problems, not traces
@@ -183,12 +194,24 @@ def _render_start() -> None:
         st.caption(ui_helpers.progress_summary(config))
 
     try:
-        latest = ui_helpers.latest_score(_service().history())
+        history = _service().history()
     except Exception:  # noqa: BLE001 — a history read must not block starting a quiz
-        latest = None
-    if latest is not None:
-        st.metric("Latest score", f"{latest:.0%}")
+        history = []
+    latest = ui_helpers.latest_score(history)
 
+    # Compact stat chips: topics completed · last score · attempts. Each chip
+    # carries its number as text, so the colour is reinforcement, not the meaning.
+    chips: list[str] = []
+    if config is not None:
+        done, total = ui_helpers.completion_stats(config)
+        chips.append(ui_theme.chip(f"✅ {done}/{total} topics completed", "primary"))
+    if latest is not None:
+        band = ui_helpers.accuracy_band(latest)
+        chips.append(ui_theme.chip(f"Last score {latest:.0%}", band))
+    chips.append(ui_theme.chip(f"{len(history)} attempts taken", "muted"))
+    ui_theme.render('<div class="qz-card__chips">', *chips, "</div>")
+
+    st.write("")
     if st.button("Start quiz", type="primary"):
         provider = st.session_state.provider
         try:
@@ -285,11 +308,17 @@ def _render_countdown() -> None:
         _auto_submit_quiz()
         return
 
+    # Restyled as a floating pill (mechanics unchanged from the pre-redesign
+    # fragment): normal → amber under 2 min → danger under 30s. Warning styling
+    # still keys off the existing ui_helpers.countdown_is_warning threshold.
     label = f"⏱ {ui_helpers.format_countdown(remaining)} remaining"
-    if ui_helpers.countdown_is_warning(remaining):
-        st.warning(f"{label} — hurry!")
+    if remaining <= 30:
+        cls, tail = "qz-timer qz-timer--danger", " — hurry!"
+    elif ui_helpers.countdown_is_warning(remaining):
+        cls, tail = "qz-timer qz-timer--warn", " — hurry!"
     else:
-        st.markdown(f"### {label}")
+        cls, tail = "qz-timer", ""
+    ui_theme.render(f'<div class="{cls}">{label}{tail}</div>')
 
 
 def _render_quiz() -> None:
@@ -308,23 +337,51 @@ def _render_quiz() -> None:
 
     answered = ui_helpers.answered_count(st.session_state.answers)
     idx = st.session_state.q_index
-    st.progress(answered / total, text=f"Question {idx + 1} of {total} · {answered} answered")
+    answers = st.session_state.answers
+
+    # Segmented progress: one small bar per question — filled when answered, the
+    # current one highlighted. Pure custom HTML, so it never fights AppTest.
+    dots = []
+    for i in range(total):
+        cls = "qz-seg__dot"
+        if i == idx:
+            cls += " qz-seg__dot--current"
+        elif answers.get(i) is not None:
+            cls += " qz-seg__dot--done"
+        dots.append(f'<div class="{cls}"></div>')
+    ui_theme.render('<div class="qz-seg">', *dots, "</div>")
+    st.caption(f"{answered} of {total} answered")
 
     question = questions[idx]
-    st.caption(f"Topic: `{question.get('topic_id', '')}`  ·  {question.get('difficulty', '')}")
-    _render_question_body(question)
+    topic_id = question.get("topic_id", "")
+    difficulty = question.get("difficulty", "")
+    diff_kind = difficulty if difficulty in ("recall", "conceptual", "code_reading") else "muted"
 
-    options = question.get("options", [])
-    current = st.session_state.answers.get(idx)
-    choice = st.radio(
-        "Choose your answer:",
-        options=list(range(len(options))),
-        format_func=lambda i: options[i],
-        index=current if current is not None else None,
-        key=f"radio_{idx}",
-    )
-    if choice is not None:
-        st.session_state.answers[idx] = choice
+    with st.container(border=True):
+        # Header row: topic + difficulty chips (text-labelled) on the left, the
+        # question counter chip on the right.
+        ui_theme.render(
+            '<div class="qz-card__head">'
+            '<div class="qz-card__chips">',
+            ui_theme.chip(f"📘 {topic_id}", "primary"),
+            ui_theme.chip(difficulty or "—", diff_kind),
+            "</div>",
+            ui_theme.chip(f"Question {idx + 1} of {total}", "muted"),
+            "</div>",
+        )
+        _render_question_body(question)
+
+        options = question.get("options", [])
+        current = answers.get(idx)
+        choice = st.radio(
+            "Choose your answer:",
+            options=list(range(len(options))),
+            format_func=lambda i: options[i],
+            index=current if current is not None else None,
+            key=f"radio_{idx}",
+        )
+        if choice is not None:
+            st.session_state.answers[idx] = choice
 
     prev_col, next_col = st.columns(2)
     with prev_col:
@@ -352,18 +409,30 @@ def _render_quiz() -> None:
 # RESULTS
 # --------------------------------------------------------------------------- #
 def _render_rec_cards(recs: list[dict], names: dict[str, str]) -> None:
-    """Render each recommendation (video or article) as a bordered card."""
-    for rec in recs:
-        with st.container(border=True):
-            title = rec.get("title", "Untitled")
-            url = rec.get("url", "")
-            st.markdown(f"**[{title}]({url})**" if url else f"**{title}**")
-            channel = rec.get("channel")
-            if channel:
-                st.caption(f"📺 {channel}")
-            topic_name = names.get(rec.get("gap_topic_id", ""), rec.get("gap_topic_id", ""))
-            st.write(rec.get("why", ""))
-            st.caption(f"Targets gap: {topic_name}")
+    """Render recommendations as cards in a responsive 2-up column layout.
+
+    Videos get a thumbnail derived from the stored URL (graceful when it can't be
+    resolved); articles show their source domain instead. Both link on the title
+    and carry a gap-topic chip.
+    """
+    columns = st.columns(2)
+    for i, rec in enumerate(recs):
+        topic_id = rec.get("gap_topic_id", "")
+        topic_name = names.get(topic_id, topic_id)
+        title = rec.get("title", "Untitled")
+        url = rec.get("url", "")
+        why = rec.get("why", "")
+        with columns[i % 2]:
+            if rec.get("kind") == "video":
+                html = ui_theme.video_card(
+                    title, url, ui_helpers.youtube_thumbnail(url),
+                    rec.get("channel", ""), topic_name, why,
+                )
+            else:
+                html = ui_theme.article_card(
+                    title, url, ui_helpers.domain(url), topic_name, why,
+                )
+            ui_theme.render(html)
 
 
 def _render_results() -> None:
@@ -373,35 +442,57 @@ def _render_results() -> None:
         st.info("No results yet. Head to Home to take a quiz.")
         return
 
-    st.title("Your results")
     score = results["score"]
     passed = results["passed"]
+    recommendations = results.get("recommendations") or []
 
-    col_score, col_banner = st.columns([1, 2])
-    with col_score:
-        st.metric("Score", f"{score:.0%}")
-    with col_banner:
-        if passed:
-            st.success(f"🎉 PASSED — above the {PASS_THRESHOLD:.0%} threshold!")
-        else:
-            st.error(f"📉 FAILED — below the {PASS_THRESHOLD:.0%} threshold.")
+    # Headline: pass celebrates once (balloons guarded by session flag so reruns
+    # don't re-fire); a fail with a study plan is reframed supportively.
+    if passed:
+        st.header("🎉 Passed!")
+        if not st.session_state.celebrated:
+            st.balloons()
+            st.session_state.celebrated = True
+    elif recommendations:
+        st.header("📚 Your personalized study plan is ready")
+    else:
+        st.header("Keep going — let's close the gaps")
 
-    # Timer summary (only when the quiz was timed). A timed-out run gets a clear
-    # auto-submit banner plus a TIMED OUT badge on the time-taken line.
-    if results.get("timer_enabled"):
-        if results.get("timed_out"):
-            st.warning(
-                "⏰ **Time's up — your quiz was submitted automatically.** "
-                "Unanswered questions were marked wrong."
-            )
-        duration = results.get("duration_seconds")
-        limit = results.get("time_limit_minutes")
-        if duration is not None:
-            badge = " · ⏰ TIMED OUT" if results.get("timed_out") else ""
-            st.caption(
-                f"⏱ Time taken: {ui_helpers.format_countdown(duration)} "
-                f"(limit {limit} min){badge}"
-            )
+    # Score gauge (band-coloured) alongside a compact stats column.
+    col_gauge, col_stats = st.columns([3, 2])
+    with col_gauge:
+        st.plotly_chart(ui_theme.score_gauge(score), use_container_width=True)
+    with col_stats:
+        total_q = len(st.session_state.get("questions") or [])
+        n_wrong = len(results.get("wrong_questions") or [])
+        pills = [ui_theme.stat_pill("Score", f"{score:.0%}")]
+        if total_q:
+            pills.append(ui_theme.stat_pill("Correct", f"{total_q - n_wrong}/{total_q}"))
+        pills.append(ui_theme.stat_pill("Attempt", f"#{results.get('attempt_number', '?')}"))
+        if results.get("timer_enabled"):
+            duration = results.get("duration_seconds")
+            limit = results.get("time_limit_minutes")
+            if duration is not None:
+                pills.append(ui_theme.stat_pill(
+                    "Time taken",
+                    f"{ui_helpers.format_countdown(duration)} / {limit} min",
+                ))
+        ui_theme.render(*pills)
+
+    # Slim danger banner on a fail (kept, restyled to one supportive line).
+    if not passed:
+        st.error(
+            f"Scored {score:.0%} — below the {PASS_THRESHOLD:.0%} pass mark. "
+            "Your weak topics and a personalized study plan are below."
+        )
+
+    # Timer summary: auto-submit notice + a TIMED OUT chip when applicable.
+    if results.get("timer_enabled") and results.get("timed_out"):
+        st.warning(
+            "⏰ **Time's up — your quiz was submitted automatically.** "
+            "Unanswered questions were marked wrong."
+        )
+        ui_theme.render(ui_theme.chip("⏰ TIMED OUT", "danger"))
 
     enabled = st.session_state.start_meta.get("enabled_topics", [])
     names = {t["id"]: t.get("name", t["id"]) for t in enabled}
@@ -410,30 +501,26 @@ def _render_results() -> None:
     st.subheader("Per-topic accuracy")
     rows = ui_helpers.per_topic_rows(results["per_topic_accuracy"], enabled, gap_topics)
     if rows:
-        st.bar_chart({r["name"]: r["accuracy"] for r in rows})
-        for r in rows:
-            flag = " ⚠️ gap" if r["is_gap"] else ""
-            st.progress(r["accuracy"], text=f"{r['name']} — {r['accuracy']:.0%}{flag}")
+        st.plotly_chart(ui_theme.per_topic_bars(rows), use_container_width=True)
+    else:
+        st.caption("No per-topic data for this attempt.")
 
     wrong = results.get("wrong_questions") or []
     with st.expander(f"Review wrong answers ({len(wrong)})"):
         if not wrong:
             st.write("No wrong answers — nice work!")
         for wq in wrong:
-            st.markdown(f"**{wq['question']}**  \n_Topic: {wq['topic_id']}_")
-            st.write(f"Your answer: {wq.get('your_answer') or '_(unanswered)_'}")
-            st.write(f"Correct answer: **{wq['correct_answer']}**")
-            st.caption(wq.get("explanation", ""))
-            st.divider()
+            ui_theme.render(ui_theme.wrong_card(
+                wq["question"], wq["topic_id"], wq.get("your_answer"),
+                wq["correct_answer"], wq.get("explanation", ""),
+            ))
 
     if not passed:
         gap_summary = results.get("gap_summary") or ""
         if gap_summary:
             st.info(f"**What to focus on:** {gap_summary}")
 
-        videos, articles = ui_helpers.split_recommendations(
-            results.get("recommendations") or []
-        )
+        videos, articles = ui_helpers.split_recommendations(recommendations)
         search_errors = results.get("search_errors") or []
 
         st.subheader("🎬 Recommended videos")
@@ -476,9 +563,12 @@ def _render_history() -> None:
         st.info("No attempts yet — take a quiz from the Home screen.")
         return
 
-    st.dataframe(ui_helpers.history_rows(attempts), use_container_width=True)
+    ui_theme.render(ui_theme.history_table(ui_helpers.history_rows(attempts)))
     st.subheader("Score trend")
-    st.line_chart(ui_helpers.history_scores(attempts))
+    st.plotly_chart(
+        ui_theme.history_trend(ui_helpers.history_scores(attempts)),
+        use_container_width=True,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -487,6 +577,9 @@ def _render_history() -> None:
 def main() -> None:
     """Configure the page, seed state, and dispatch to the active view."""
     st.set_page_config(page_title="LangGraph Quiz Agent", page_icon="🧠")
+    # Inject the design-system stylesheet exactly ONCE per page run (never in a
+    # loop or fragment) so there's no repeated-injection jank.
+    ui_theme.inject_css()
     _init_state()
     _render_sidebar()
 

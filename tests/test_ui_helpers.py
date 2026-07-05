@@ -166,6 +166,54 @@ def test_history_rows_and_scores():
     assert ui_helpers.history_scores(attempts) == [0.5, 0.9]
 
 
+def test_accuracy_band_thresholds():
+    # Below the 60% gap mark -> danger; 60-69% -> warning; >=70% pass -> success.
+    assert ui_helpers.accuracy_band(0.0) == "danger"
+    assert ui_helpers.accuracy_band(0.59) == "danger"
+    assert ui_helpers.accuracy_band(0.60) == "warning"
+    assert ui_helpers.accuracy_band(0.69) == "warning"
+    assert ui_helpers.accuracy_band(0.70) == "success"
+    assert ui_helpers.accuracy_band(1.0) == "success"
+
+
+def test_youtube_id_watch_form_with_and_without_params():
+    assert ui_helpers.youtube_id("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+    # Extra query params must not confuse the v= extraction.
+    assert (
+        ui_helpers.youtube_id("https://youtube.com/watch?v=dQw4w9WgXcQ&t=42s&list=PL")
+        == "dQw4w9WgXcQ"
+    )
+
+
+def test_youtube_id_short_and_embed_forms():
+    assert ui_helpers.youtube_id("https://youtu.be/dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+    assert ui_helpers.youtube_id("https://youtu.be/dQw4w9WgXcQ?si=abc") == "dQw4w9WgXcQ"
+    assert ui_helpers.youtube_id("https://www.youtube.com/embed/dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+
+
+def test_youtube_id_invalid_returns_none():
+    assert ui_helpers.youtube_id("https://example.com/watch?v=dQw4w9WgXcQ") is None
+    assert ui_helpers.youtube_id("https://www.youtube.com/watch?v=short") is None
+    assert ui_helpers.youtube_id("not a url") is None
+    assert ui_helpers.youtube_id("") is None
+    assert ui_helpers.youtube_id(None) is None
+
+
+def test_youtube_thumbnail_builds_url_or_none():
+    assert (
+        ui_helpers.youtube_thumbnail("https://youtu.be/dQw4w9WgXcQ")
+        == "https://img.youtube.com/vi/dQw4w9WgXcQ/mqdefault.jpg"
+    )
+    assert ui_helpers.youtube_thumbnail("https://example.com/x") is None
+
+
+def test_domain_strips_www_and_path():
+    assert ui_helpers.domain("https://blog.langchain.dev/post?x=1") == "blog.langchain.dev"
+    assert ui_helpers.domain("https://www.example.com/a/b") == "example.com"
+    assert ui_helpers.domain("") == ""
+    assert ui_helpers.domain(None) == ""
+
+
 def test_friendly_error_surfaces_runtime_message():
     exc = RuntimeError("Missing API key for LLM provider 'openai': set OPENAI_API_KEY")
     msg = ui_helpers.friendly_error(exc)

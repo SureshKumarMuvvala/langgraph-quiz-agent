@@ -345,17 +345,18 @@ def test_scenario_b_ui_to_service_integration(tmp_path, monkeypatch):
     assert not at2.exception
     assert at2.session_state["view"] == "results"
 
-    # Score metric shows 55%.
-    assert any(m.value == "55%" for m in at2.metric)
-
-    # FAILED banner surfaced as an st.error (not a stack trace).
-    assert any("FAILED" in e.value for e in at2.error)
+    # Redesign: the score renders as a gauge + stat pill (not st.metric); the 55%
+    # still shows as text in the pill's HTML. The fail headline reframes to the
+    # study-plan message and a slim danger banner keeps the fail as an st.error.
+    markdown_blob = " ".join(m.value for m in at2.markdown)
+    assert "55%" in markdown_blob
+    assert any("study plan" in h.value.lower() for h in at2.header)
+    assert any("below the 70% pass mark" in e.value for e in at2.error)
 
     # Six recommendation links (3 videos + 3 articles) rendered on the fail path.
     subheaders = [s.value for s in at2.subheader]
     assert "🎬 Recommended videos" in subheaders
     assert "📄 Recommended articles" in subheaders
-    markdown_blob = " ".join(m.value for m in at2.markdown)
     video_links = re.findall(r"https://youtu\.be/v\d", markdown_blob)
     article_links = re.findall(r"https://ex\.com/a\d", markdown_blob)
     assert len(video_links) == 3

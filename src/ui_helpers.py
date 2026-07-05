@@ -11,9 +11,16 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timezone
+from urllib.parse import parse_qs, urlparse
 
 # Below this many seconds remaining the countdown flips to warning styling.
 COUNTDOWN_WARNING_SECONDS = 120
+
+# Accuracy/score band cutoffs (fractions, 0-1). Mirror topics.yaml's pass and
+# gap thresholds so the results gauge, bars, and chips all band identically:
+# danger below the gap mark, warning between gap and pass, success at/above pass.
+GAP_THRESHOLD = 0.60
+# PASS_THRESHOLD is defined below alongside the other display constants.
 
 # Human-readable model captions for the provider selector.
 PROVIDER_CAPTIONS: dict[str, str] = {
@@ -256,6 +263,83 @@ def history_rows(attempts: list[dict]) -> list[dict]:
 def history_scores(attempts: list[dict]) -> list[float]:
     """Return the ordered list of scores for the history trend line chart."""
     return [float(a.get("score", 0.0)) for a in attempts]
+
+
+def accuracy_band(fraction: float) -> str:
+    """Classify an accuracy/score fraction (0-1) into a colour band name.
+
+    Returns "danger" below the gap threshold (60%), "warning" between the gap and
+    pass thresholds (60-69%), and "success" at or above the pass mark (70%). The
+    band names key into ``ui_theme.COLORS`` so the gauge, per-topic bars, and
+    chips all colour consistently from one rule.
+    """
+    if fraction >= PASS_THRESHOLD:
+        return "success"
+    if fraction >= GAP_THRESHOLD:
+        return "warning"
+    return "danger"
+
+
+def youtube_id(url: str) -> str | None:
+    """Extract the 11-char YouTube video id from a watch or youtu.be URL.
+
+    Handles the two stored forms — ``https://www.youtube.com/watch?v=<id>`` (with
+    any extra query params) and ``https://youtu.be/<id>`` (id in the path) — plus
+    an ``/embed/<id>`` path for completeness. Returns ``None`` for anything that
+    isn't a recognisable YouTube video link so the caller can degrade gracefully
+    (hide the thumbnail, keep the card).
+    """
+    if not url or not isinstance(url, str):
+        return None
+    try:
+        parsed = urlparse(url.strip())
+    except (ValueError, TypeError):
+        return None
+
+    host = (parsed.netloc or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    candidate: str | None = None
+    if host == "youtu.be":
+        candidate = parsed.path.lstrip("/").split("/")[0]
+    elif host in ("youtube.com", "m.youtube.com", "music.youtube.com"):
+        if parsed.path == "/watch":
+            candidate = (parse_qs(parsed.query).get("v") or [None])[0]
+        elif parsed.path.startswith(("/embed/", "/v/", "/shorts/")):
+            candidate = parsed.path.split("/")[2]
+
+    if candidate and re.fullmatch(r"[A-Za-z0-9_-]{11}", candidate):
+        return candidate
+    return None
+
+
+def youtube_thumbnail(url: str) -> str | None:
+    """Return the medium-quality thumbnail URL for a YouTube link, or ``None``.
+
+    Thin wrapper over ``youtube_id``: a resolvable id yields
+    ``https://img.youtube.com/vi/<id>/mqdefault.jpg``; an unrecognised URL yields
+    ``None`` so the card renders without an image instead of a broken one.
+    """
+    vid = youtube_id(url)
+    return f"https://img.youtube.com/vi/{vid}/mqdefault.jpg" if vid else None
+
+
+def domain(url: str) -> str:
+    """Return the bare hostname of a URL (``www.`` stripped) for an article source.
+
+    e.g. ``https://blog.langchain.dev/post?x=1`` -> ``blog.langchain.dev``. An
+    empty or unparseable URL yields an empty string so the source line just
+    disappears rather than showing junk.
+    """
+    if not url or not isinstance(url, str):
+        return ""
+    try:
+        netloc = urlparse(url.strip()).netloc
+    except (ValueError, TypeError):
+        return ""
+    if netloc.startswith("www."):
+        netloc = netloc[4:]
+    return netloc
 
 
 def friendly_error(exc: Exception) -> str:
