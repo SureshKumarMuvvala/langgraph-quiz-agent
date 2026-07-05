@@ -106,6 +106,16 @@ Streamlit-free logic (completion counting, question code-block splitting,
 recommendation grouping, per-topic rows, history shaping, friendly errors) lives
 in `src/ui_helpers.py` so it stays unit-testable.
 
+Design system: visual tokens live in exactly two places — `.streamlit/config.toml`
+`[theme]` (Streamlit's own chrome) and `src/ui_theme.py` (the `COLORS` dict
+mirroring those hex values, plus the Plotly chart builders and small HTML
+renderers — `chip`, `card`, `stat_pill`, etc.). ALL custom CSS lives in
+`ui_theme.inject_css()`, emitted exactly once per page run. `ui_theme.py` is pure
+presentation: business logic (grading, counting, banding *decisions*,
+thresholds) must NEVER live there — it stays in `src/ui_helpers.py`; `ui_theme`
+only paints what those helpers decide. `plotly` powers the results gauge,
+per-topic bars, and history trend.
+
 Navigation: a persistent sidebar carries **Home**, **Course progress**, and
 **History** nav plus a global **⚙️ Settings** section holding the LLM provider
 selector (persisted in `st.session_state["provider"]`, defaulted via
@@ -116,10 +126,12 @@ Five screens driven by `st.session_state["view"]`: HOME/START (lean: title, a
 one-line completion summary, latest score, start button), COURSE PROGRESS
 (read-only course map from topics.yaml — completion bar with percentage plus
 topics grouped into Completed / Not yet covered; flags are flipped in the file),
-QUIZ (one question at a time, answers accumulate, submit only when all 20 are
-answered), RESULTS (score metric, pass/fail banner at the 70% threshold,
-per-topic accuracy chart, wrong-answer review, and — on a fail — 3 video +
-3 article recommendation cards), and HISTORY (attempt table + score trend). A
+QUIZ (one question in a card with topic/difficulty chips + segmented progress,
+answers accumulate, submit only when all 20 are answered), RESULTS (a Plotly
+donut score gauge + stat pills, a supportive "study plan" headline on a fail /
+"🎉 Passed!" + balloons on a pass, horizontal Plotly per-topic accuracy bars,
+wrong-answer review cards, and — on a fail — 3 video + 3 article recommendation
+cards with YouTube thumbnails), and HISTORY (attempt table + Plotly score trend). A
 missing API key surfaces as a friendly `st.error` (or a compact sidebar warning
 caption), not a stack trace.
 
@@ -127,3 +139,35 @@ Tests: `tests/test_ui_helpers.py` unit-tests the pure helpers;
 `tests/test_ui.py` uses `streamlit.testing.v1.AppTest` with `QuizService`
 patched (via `src.service.QuizService`) to smoke the home/quiz/results/history
 flows without network or API keys.
+
+## Timer
+An optional quiz timer is **config-driven, server-enforced, and UI-displayed**.
+
+- **Config (backend-only switch).** `quiz.timer` in topics.yaml:
+  `enabled` (bool), `minutes` (positive int, whole-quiz limit), `grace_seconds`
+  (non-negative int, network/rerun slack before a submit counts as late). There is
+  NO UI setting mirroring this — it's flipped in the file like topic flags.
+  `enabled: false` (or an absent block) restores EXACTLY the pre-timer behavior
+  everywhere: no countdown, no timer fields in payloads or results.
+  `src/config.py` validates it (`_validate_timer_block`) and `timer_settings`
+  normalizes it; `load_config` seeds `timer_enabled` / `time_limit_minutes` /
+  `timer_grace_seconds` into `QuizState`.
+- **Enforcement lives in the service, never the UI.** `start_quiz` records an
+  authoritative `started_at`/`deadline` (UTC) in the stored session and returns a
+  `timer` block ({enabled, minutes, deadline_utc_iso, seconds_remaining}) so the
+  UI counts down from the SERVER deadline and never computes policy itself.
+  `submit_answers` flags `timed_out` when `now > deadline + grace_seconds`;
+  `auto_submit` (the clock-hit-zero path) grades whatever answers exist so far and
+  forces `timed_out=True`. Either way the quiz is still graded — `None` answers
+  count as wrong — and a timed-out fail still runs the full gap/recommendation
+  flow. The clock is a `QuizService(now=...)` seam so tests pin/advance it without
+  sleeping.
+- **Persistence.** save_attempt writes `timer_enabled`, `time_limit_minutes`,
+  `duration_seconds`, `timed_out` (neutral nulls when untimed).
+- **UI display.** `app.py` renders a live countdown "⏱ 14:32 remaining" in an
+  `@st.fragment(run_every="1s")` (Streamlit ≥1.37; installed 1.58) so only the
+  clock re-renders — it never resets the user's radio selection. It flips to
+  warning styling under 2 minutes; at zero it calls `auto_submit` and routes to
+  Results with a "Time's up" banner and a TIMED OUT badge plus time-taken. The CLI
+  (`administer_test`) prints the limit up front and enforces only at final
+  submission (no live countdown), printing time-taken in the results.

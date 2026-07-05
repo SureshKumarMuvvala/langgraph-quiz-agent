@@ -118,6 +118,25 @@ class _FakeService:
         return []
 
 
+class _FakeTimerService(_FakeService):
+    """Like _FakeService but start_quiz returns a backend-enabled timer block.
+
+    The deadline is a fixed, far-future tz-aware ISO so ``seconds_remaining``
+    always computes a large positive value under AppTest's real wall clock — the
+    countdown renders (never auto-submits) regardless of when the test runs.
+    """
+
+    def start_quiz(self, provider=None) -> dict:
+        payload = super().start_quiz(provider)
+        payload["timer"] = {
+            "enabled": True,
+            "minutes": 20,
+            "deadline_utc_iso": "2999-01-01T00:00:00+00:00",
+            "seconds_remaining": 20 * 60,
+        }
+        return payload
+
+
 def _click(at: AppTest, label: str) -> None:
     """Click the first button whose label matches, then rerun the app."""
     for button in at.button:
@@ -309,6 +328,31 @@ def test_quiz_page_renders_topic_and_difficulty_chips(monkeypatch):
     markdown_blob = " ".join(m.value for m in at.markdown)
     assert "conceptual" in markdown_blob      # difficulty chip
     assert "Question 1 of 20" in markdown_blob  # counter chip
+
+
+def test_quiz_countdown_renders_when_timer_enabled(monkeypatch):
+    """With a backend-enabled timer, the quiz header shows the live countdown pill."""
+    monkeypatch.setattr(service_module, "QuizService", _FakeTimerService)
+    at = AppTest.from_file(_APP, default_timeout=_TIMEOUT).run()
+    _click(at, "Start quiz")
+    assert not at.exception
+    assert at.session_state["view"] == "quiz"
+    # The countdown text is emitted as HTML via st.markdown by the fragment.
+    markdown_blob = " ".join(m.value for m in at.markdown)
+    assert "remaining" in markdown_blob
+    assert "⏱" in markdown_blob
+
+
+def test_quiz_countdown_absent_when_timer_disabled(monkeypatch):
+    """Without a timer block (the default), no countdown text renders on the quiz."""
+    monkeypatch.setattr(service_module, "QuizService", _FakeService)
+    at = AppTest.from_file(_APP, default_timeout=_TIMEOUT).run()
+    _click(at, "Start quiz")
+    assert not at.exception
+    assert at.session_state["view"] == "quiz"
+    markdown_blob = " ".join(m.value for m in at.markdown)
+    assert "remaining" not in markdown_blob
+    assert "⏱" not in markdown_blob
 
 
 def test_history_view_empty_state(monkeypatch):

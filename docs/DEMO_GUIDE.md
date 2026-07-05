@@ -80,10 +80,14 @@ study plan…").
 
 ## Beat 4 — Show the gap analysis (45s)
 
-On **Results**: score metric (~55%), the red **FAILED — below the 70%
-threshold** banner, the per-topic bar chart with `graph_api` flagged **⚠️ gap**,
-and the **"What to focus on"** summary. Expand **Review wrong answers** to show
-the correct answers now revealed.
+On **Results**: a Plotly **donut score gauge** (~55%, ring in the danger band
+with a marker at the 70% pass line) beside stat pills (score, correct `9/20`,
+attempt #). Note the reframing — instead of a blunt "FAILED", the headline reads
+**"📚 Your personalized study plan is ready"**, with a slim supportive danger
+banner below. The **horizontal per-topic accuracy bars** colour each topic by
+band with dashed pass (70%) / gap (60%) reference lines, and the **"What to
+focus on"** summary names the gaps. Expand **Review wrong answers** to show each
+miss as a card — your answer struck through in red, the correct answer in green.
 
 > **Talking point:** "Grading is pure Python, but the gap *diagnosis* is a
 > second LLM call — `analyze_gaps` ranks every topic below the 60%
@@ -117,6 +121,30 @@ recommendations are **freshly regenerated** — not cached from last time.
 > steers ~40% of the new questions at them (`retake_gap_bias`), and because the
 > searches are pure functions of the *current* gaps, the recommendations refresh
 > for free."
+
+---
+
+## Beat 6b — Timed quiz auto-submit (optional showstopper, 45s)
+
+Open `topics.yaml`, find the `quiz.timer` block, and flip `minutes: 20` to
+`minutes: 1` (keep `enabled: true`), save. Back in the UI click **🔁 Retake
+quiz** → **Start quiz**: the quiz header now shows a live **⏱ 00:59 remaining**
+pill counting down. Answer just a handful of questions and *wait* — under two
+minutes the pill turns amber, and when it hits zero the quiz **auto-submits
+itself** and jumps to Results with a **"⏰ Time's up — your quiz was submitted
+automatically"** banner, a **TIMED OUT** badge, and your time-taken. The
+unanswered questions are scored wrong, but the gap analysis and study plan still
+appear.
+
+> **Talking point:** "The timer is config-driven and enforced server-side —
+> `start_quiz` stamps an authoritative deadline in the session and the UI only
+> counts down from it, so a page refresh can't buy more time. The countdown is an
+> `@st.fragment(run_every='1s')`, so only the clock re-renders each second — it
+> never resets the radio button I'm on. At zero the UI calls `auto_submit`, which
+> grades whatever I'd answered and marks the rest wrong."
+
+*(Flip `minutes` back to 20 — or `enabled: false` for the untimed flow — after
+the demo.)*
 
 ---
 
@@ -180,7 +208,21 @@ Every external call goes through exactly two seams — `src/llm.py`
 Tests monkeypatch those, so the full suite (110 tests) runs offline. Try it:
 `uv run pytest -q`.
 
-**7. (bonus) "What's the YouTube quota cost?"**
+**7. "What if someone fails but no topic is under the threshold?"**
+They still get a study plan. A learner can score below the 70% `pass_threshold`
+while every topic sits *at or above* the 60% `gap_topic_threshold` (e.g. two
+topics both at exactly 60%). The strict below-threshold rule alone would return
+an empty gap list — bare "Recommended videos/articles" headers over nothing. So
+on a failed attempt `analyze_gaps` guarantees a non-empty result: it tops the
+strict set up to `min(2, enabled topics)` with the lowest-accuracy **relative
+weak spots** (topics still below the pass bar but not under the gap line, so an
+*aced* topic is never padded in), and frames `gap_summary` as "relative weak
+spots" so the searches read as reinforcement. And if a search backend itself
+raises, the node records a `search_errors` entry and the UI/CLI shows a visible
+reason ("YouTube search failed: … — check YOUTUBE_API_KEY") instead of an empty
+section.
+
+**8. (bonus) "What's the YouTube quota cost?"**
 A `search.list` call costs 100 units and the free tier is 10,000 units/day
 (~100 searches). The flow caps at the 3 worst gaps with 1–2 queries each, so a
 failing attempt uses ~6 searches (~600 units) — roughly 16 failing attempts/day

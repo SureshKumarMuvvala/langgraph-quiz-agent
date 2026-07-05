@@ -10,6 +10,17 @@ the LLM-provider selector. All logic that isn't Streamlit rendering lives in
 `src/ui_helpers.py`; every backend call goes through one `QuizService` held in
 `st.session_state.service`.
 
+**Design system.** Visual tokens live in two files only: `.streamlit/config.toml`
+`[theme]` (Streamlit's own chrome) and `src/ui_theme.py` — the `COLORS` dict
+mirroring those hex values, the HTML renderers (`chip`, `card`, `stat_pill`,
+`video_card`, `article_card`, `wrong_card`, `progress_row`, `history_table`), and
+the Plotly figure builders (`score_gauge`, `per_topic_bars`, `history_trend`).
+ALL custom CSS is a single `<style>` block emitted once per run by
+`ui_theme.inject_css()` (called from `main()`, never in a loop/fragment).
+`ui_theme` is pure presentation — no business logic; banding *decisions* come
+from `ui_helpers.accuracy_band` and only the *paint* (`COLORS[band]`) happens
+here.
+
 ```mermaid
 flowchart TD
     Home["Home / Start (view = start)"]
@@ -49,7 +60,7 @@ Seeded once per browser session:
 | `questions` | `[]` | Answer-stripped questions for the current quiz. |
 | `answers` | `{}` | `q_index -> chosen option index`. |
 | `q_index` | `0` | Which question is on screen. |
-| `start_meta` | `{}` | `attempt_number`, `enabled_topics`, `previous_gaps`. |
+| `start_meta` | `{}` | `attempt_number`, `enabled_topics`, `previous_gaps`, and `timer` (the server `timer` block — `deadline_utc_iso` etc. — or `None` when the backend timer is off). |
 | `results` | `None` | Full result payload from `submit_answers`. |
 | `service` | (lazy) | The per-session `QuizService` (`_service()`). |
 
@@ -95,15 +106,17 @@ score if any, and a prominent Start button. (The full checklist moved to Course
 progress; the provider selector moved to the sidebar.)
 
 **Visible elements:**
-- **Title + caption** — `🧠 LangGraph Quiz Agent`; caption names the
+- **Hero block** — a gradient `qz-hero` card (custom HTML via `ui_theme.render`)
+  carrying the `🧠 LangGraph Quiz Agent` title and a one-liner naming the
   `PASS_THRESHOLD` (rendered as `70%`).
 - **Compact progress summary** — a single caption from
   `ui_helpers.progress_summary(config)`, e.g.
   `📚 2/18 topics completed — quiz will cover: overview, graph_api` (enabled
   topic ids only).
-- **Latest score** — `st.metric("Latest score", "{score:.0%}")` when at least one
-  attempt exists (`ui_helpers.latest_score` over `_service().history()`);
-  omitted otherwise.
+- **Stat chips** — a `qz-card__chips` row of `ui_theme.chip`s: topics completed
+  (`✅ N/total`), last score (`ui_helpers.latest_score`, coloured by
+  `ui_helpers.accuracy_band`) when at least one attempt exists, and attempts
+  taken. Each chip carries its number as text, so colour is reinforcement only.
 - **Start quiz button** (`type="primary"`) — shows a
   `st.spinner("Generating 20 questions...")` while it runs.
 
@@ -157,13 +170,25 @@ sidebar).
 submission once all 20 are answered.
 
 **Visible elements:**
-- **Progress bar** — `answered / total`, captioned
-  `Question {idx+1} of {total} · {answered} answered`
-  (`ui_helpers.answered_count`).
-- **Topic caption** — `` Topic: `topic_id`  ·  difficulty ``.
+- **Live countdown** (only when the backend timer is enabled) — a
+  `⏱ MM:SS remaining` pill rendered by `_render_countdown`, an
+  `@st.fragment(run_every="1s")` that reruns ONLY the clock (never the quiz form,
+  so the current radio selection is preserved). Remaining time is recomputed each
+  tick from the SERVER `deadline_utc_iso` (`ui_helpers.seconds_remaining`), so a
+  refresh can't extend it; it flips to warning styling under 2 minutes
+  (`ui_helpers.countdown_is_warning`) and to danger under 30s. At zero it calls
+  `_auto_submit_quiz()` → `_service().auto_submit(...)` and routes to Results.
+- **Segmented progress** — a `qz-seg` row of one small dot per question (filled
+  `--done` when answered, `--current` highlighted for the active one; pure custom
+  HTML so it never fights AppTest), plus a `{answered} of {total} answered`
+  caption (`ui_helpers.answered_count`).
+- **Question card** (`st.container(border=True)`) with a header row: a topic chip
+  (`📘 topic_id`) and a difficulty chip (`recall`/`conceptual`/`code_reading`,
+  each a distinct muted colour) on the left, a `Question {idx+1} of {total}`
+  counter chip on the right — all `ui_theme.chip`s, meaning carried by text.
 - **Question body** (`_render_question_body`) — `ui_helpers.split_code_segments`
-  splits the text so fenced ```` ``` ```` code blocks render via `st.code` and
-  prose via `st.markdown`.
+  splits the text so fenced ```` ``` ```` code blocks render via `st.code`
+  (unstyled) and prose via `st.markdown`.
 - **Answer radio** — options rendered by index, `format_func` shows the option
   text; pre-selected from `answers[idx]` if already chosen.
 - **Previous / Next buttons** — two columns; `Previous` disabled on the first
@@ -176,9 +201,9 @@ submission once all 20 are answered.
   `No quiz in progress. Head to Home to start one.`
 
 **Backend call:** `_submit_quiz()` →
-`ui_helpers.answers_to_list(answers, total)` then
-`_service().submit_answers(session_id, answers)`, under a
-`st.spinner("Grading and building your study plan...")`.
+`ui_helpers.answers_to_option_list(answers, total)` (unanswered slots stay
+`None` → counted wrong) then `_service().submit_answers(session_id, answers)`,
+under a `st.spinner("Grading and building your study plan...")`.
 
 **State reads:** `questions`, `answers`, `q_index`, `session_id`.
 **State writes:** `answers[idx]` on each selection; `q_index` on Previous/Next;
@@ -197,22 +222,40 @@ gate against an incomplete submission.
 a fail — the targeted study plan (3 videos + 3 articles).
 
 **Visible elements:**
-- **Title** `Your results`.
-- **Score metric** — `st.metric("Score", "{score:.0%}")`.
-- **Pass/fail banner** — `st.success("🎉 PASSED — above the 70% threshold!")`
-  or `st.error("📉 FAILED — below the 70% threshold.")` at `PASS_THRESHOLD`.
-- **Per-topic accuracy** (`ui_helpers.per_topic_rows`) — a `st.bar_chart` of
-  `name -> accuracy`, then one `st.progress` per topic with a `⚠️ gap` flag on
-  gap topics.
-- **Wrong-answer review** — an expander `Review wrong answers (N)`; each item
-  shows the question, topic, your answer (or `_(unanswered)_`), the **correct
-  answer**, and the explanation caption.
+- **Headline** (`st.header`) — reframed by outcome: `🎉 Passed!` on a pass (plus
+  a one-shot `st.balloons()` guarded by `st.session_state.celebrated` so reruns
+  don't re-fire); `📚 Your personalized study plan is ready` on a fail that has
+  recommendations; `Keep going — let's close the gaps` on a fail with none.
+- **Score gauge + stats** — two columns. Left: a Plotly donut gauge
+  (`ui_theme.score_gauge`) with the score % in the centre, the ring coloured by
+  `ui_helpers.accuracy_band` (danger <60 / warning 60-69 / success ≥70) and a
+  marker at the 70% pass line. Right: a column of `ui_theme.stat_pill`s — Score,
+  Correct (`{n}/{total}`), Attempt (`#N`), and (timed quizzes) Time taken
+  (`MM:SS / N min`).
+- **Slim danger banner** (fail only) — one supportive `st.error` line naming the
+  score vs the 70% pass mark; the blunt "FAILED" is gone.
+- **Timer summary** (only when `results["timer_enabled"]` and `timed_out`) — an
+  `st.warning` (*"⏰ Time's up — your quiz was submitted automatically…"*) plus a
+  styled `⏰ TIMED OUT` chip (`ui_theme.chip(..., "danger")`).
+- **Per-topic accuracy** (`ui_helpers.per_topic_rows`) — horizontal Plotly bars
+  (`ui_theme.per_topic_bars`), one row per topic, each bar band-coloured with a
+  `%` label, dashed vertical pass line at 70% and a subtle dotted gap line at
+  60%; long topic names truncated on the tick with the full name in hover.
+- **Wrong-answer review** — an expander `Review wrong answers (N)`; each item is a
+  bordered `ui_theme.wrong_card` — question, topic chip, your answer struck
+  through in danger colour (or `(unanswered)`), the correct answer in success
+  colour, and the explanation in a muted callout.
 - **On a fail only:**
   - `st.info("**What to focus on:** {gap_summary}")`.
-  - **🎬 Recommended videos** and **📄 Recommended articles** — bordered cards
-    (`_render_rec_cards`) from `ui_helpers.split_recommendations`; each card shows
-    a linked title, optional `📺 channel`, the `why` text, and
-    `Targets gap: {topic_name}`.
+  - **🎬 Recommended videos** and **📄 Recommended articles** — cards in a
+    responsive 2-up column layout (`_render_rec_cards`) from
+    `ui_helpers.split_recommendations`. Video cards (`ui_theme.video_card`) show a
+    YouTube thumbnail on the left (`ui_helpers.youtube_thumbnail` derives the id;
+    a missing/broken image degrades gracefully to a text-only card), a linked
+    title, optional `📺 channel`, a gap-topic chip, and the italic `why` line.
+    Article cards (`ui_theme.article_card`) drop the thumbnail and show the source
+    domain (`ui_helpers.domain`) instead. Empty groups show a
+    `ui_helpers.recommendation_notice` (never a bare header).
 - **Retake quiz** and **View history** buttons (two columns).
 
 **Backend call:** none directly — it renders the `results` dict produced by
@@ -235,10 +278,12 @@ surfaced upstream on submit.
 
 **Visible elements:**
 - **Title** `📊 Attempt history`.
-- **Attempts table** (`st.dataframe`, `ui_helpers.history_rows`) — columns
-  `Attempt`, `Date` (first 19 chars of the timestamp), `Score` (`{:.0%}`),
-  `Result` (`PASS`/`FAIL`), `Gap topics` (comma-joined or `—`).
-- **Score trend** — `st.line_chart(ui_helpers.history_scores(attempts))`.
+- **Attempts table** (`ui_theme.history_table` over `ui_helpers.history_rows`) —
+  a custom HTML `qz-table` with columns `Attempt`, `Date` (first 19 chars of the
+  timestamp), `Score` (`{:.0%}`), `Result` (a PASS/FAIL chip — success/danger,
+  text inside so colour never stands alone), `Gap topics` (comma-joined or `—`).
+- **Score trend** — a Plotly line (`ui_theme.history_trend` over
+  `ui_helpers.history_scores`) with markers and a dashed 70% pass reference line.
 - Empty guard: `No attempts yet — take a quiz from the Home screen.`
 
 **Backend call:** `_service().history()` → parsed `attempts/attempt_N.json`
@@ -257,6 +302,8 @@ To reconstruct the UI from this document: seed the `_init_state` keys; render th
 sidebar with Home/Course progress/History nav plus the ⚙️ Settings provider
 selector; dispatch on `view`; for each screen, wire the listed
 `QuizService` call, read/write the listed session_state keys, and wrap every
-backend call in `try/except` → `st.error(ui_helpers.friendly_error(exc))`. Keep
-all non-render logic in `src/ui_helpers.py`; never call a node or the graph from
-`app.py`.
+backend call in `try/except` → `st.error(ui_helpers.friendly_error(exc))`. Inject
+`ui_theme.inject_css()` once at the top of `main()`, and compose the custom HTML
+via the `ui_theme` renderers (chips, cards, pills) and Plotly builders. Keep all
+non-render logic in `src/ui_helpers.py` and all styling in `src/ui_theme.py` /
+`.streamlit/config.toml`; never call a node or the graph from `app.py`.

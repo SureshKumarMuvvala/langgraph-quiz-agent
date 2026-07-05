@@ -238,6 +238,15 @@ are the node functions, matching each node's docstring.
 | `recommendations` | `Annotated[list[dict], operator.add]` | `search_youtube`, `search_articles` (append-only) | `present_recommendations`, `save_attempt` |
 | `search_errors` | `Annotated[list[dict], operator.add]` | `search_youtube`, `search_articles` (append-only, only on a failed search) | `present_recommendations`, UI results |
 | `passed` | `bool` | `grade` | `route_after_grade`, `analyze_gaps`, `congratulate`, `save_attempt` |
+| `timer_enabled` | `bool` | `load_config` (from `quiz.timer`) | `administer_test`, `QuizService`, `save_attempt` |
+| `time_limit_minutes` | `int` | `load_config` | `administer_test`, `QuizService`, `save_attempt` |
+| `timer_grace_seconds` | `int` | `load_config` | `administer_test`, `QuizService` |
+| `duration_seconds` | `int` | `administer_test` (CLI) / `QuizService` (web) | `save_attempt` |
+| `timed_out` | `bool` | `administer_test` (CLI) / `QuizService` (web) | `save_attempt` |
+
+All five timer fields are absent-by-default: when `quiz.timer` is disabled or
+missing, `timer_enabled` is `False`, no deadline is tracked, and every downstream
+path keeps exactly its pre-timer behavior.
 
 ### `topics.yaml` schema
 
@@ -252,6 +261,10 @@ quiz:                        # required; every key validated by src/config.py
   retake_gap_bias: 0.40      # float in [0,1]; share of retake questions aimed at prior gaps
   num_videos: 3              # positive int
   num_articles: 3            # positive int
+  timer:                     # optional; absent/disabled -> untimed (pre-timer behavior)
+    enabled: true            # bool — the single backend switch (no UI mirror)
+    minutes: 20              # positive int — whole-quiz time limit
+    grace_seconds: 15        # non-negative int — slack before a submit counts late
 
 topics:                      # required, non-empty list; unique ids
   - {id: overview,  name: "LangGraph Overview & Core Concepts", completed: true}
@@ -301,14 +314,20 @@ Written by `save_attempt_node`. Real-shaped example of a failing attempt:
       "gap_topic_id": "graph_api",
       "why": "Contrasts plain edges with conditional edges using a worked example."
     }
-  ]
+  ],
+  "timer_enabled": true,
+  "time_limit_minutes": 20,
+  "duration_seconds": 1205,
+  "timed_out": true
 }
 ```
 
 Note the persisted `wrong_questions` here carry no `explanation` (that field is
 added only in the service's live results payload, not on disk). On a **passing**
 attempt, `gap_topics` is `[]`, `gap_summary` is `""`, and `recommendations` is
-`[]`.
+`[]`. The four **timer** fields are always written: on an untimed attempt they
+degrade to neutral nulls (`timer_enabled: false`, `time_limit_minutes: null`,
+`duration_seconds: null`, `timed_out: false`).
 
 ---
 
@@ -358,6 +377,23 @@ quota, network) the search node records a `search_errors` entry instead of
 silently contributing zero items, and `present_recommendations` / the Streamlit
 results page render a visible reason ("YouTube search failed: … — check
 YOUTUBE_API_KEY") in place of the empty section.
+
+**Why the timer is enforced in the service, not the UI.** The quiz timer is
+config-driven (`quiz.timer` in topics.yaml — a backend-only switch with no UI
+mirror), and its enforcement is the *server's* job, never the browser's.
+`start_quiz` records an authoritative `started_at`/`deadline` (UTC) in the stored
+session and hands the UI only a derived `timer` block ({enabled, minutes,
+`deadline_utc_iso`, seconds_remaining}). The Streamlit countdown recomputes
+remaining time from that server deadline every tick, so a page refresh or rerun
+glitch can never *extend* the clock. `submit_answers` flags `timed_out` when
+`now > deadline + grace_seconds`, and `auto_submit` (the clock-hit-zero path)
+grades whatever answers exist and forces `timed_out=True`. Either way the quiz is
+still graded — `None` answers count as wrong — and a timed-out fail runs the full
+gap/recommendation flow (the analyze_gaps fallback guarantees gaps exist). The
+clock is a `QuizService(now=...)` seam, so the timeout math is tested by
+pinning/advancing a fake clock rather than sleeping. The CLI path
+(`administer_test`) keeps it simple: it prints the limit up front and enforces
+only at final submission (no live countdown).
 
 **Why recommendations refresh on retake with zero extra logic.** Nothing in the
 recommendation path is cached or keyed to a specific quiz. Each retake calls
