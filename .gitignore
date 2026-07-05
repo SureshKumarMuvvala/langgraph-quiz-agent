@@ -1,0 +1,13 @@
+# Environment / secrets
+.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Attempt records (keep the folder, ignore the data)
+attempts/*.json
+
+# Build logs
+build_logs/
