@@ -1,0 +1,105 @@
+"""Unit tests for the pure UI helpers (src/ui_helpers.py) — no Streamlit needed."""
+
+from __future__ import annotations
+
+from src import ui_helpers
+
+
+def test_completion_stats_counts_only_completed_true():
+    config = {
+        "topics": [
+            {"id": "a", "name": "A", "completed": True},
+            {"id": "b", "name": "B", "completed": False},
+            {"id": "c", "name": "C", "completed": True},
+        ]
+    }
+    assert ui_helpers.completion_stats(config) == (2, 3)
+
+
+def test_completion_stats_empty_config():
+    assert ui_helpers.completion_stats({}) == (0, 0)
+
+
+def test_topic_rows_shapes_every_topic():
+    config = {"topics": [{"id": "a", "name": "A", "completed": True}]}
+    rows = ui_helpers.topic_rows(config)
+    assert rows == [{"id": "a", "name": "A", "completed": True}]
+
+
+def test_split_code_segments_separates_fenced_code():
+    text = "Given this code:\n```python\nx = 1\n```\nWhat is x?"
+    segments = ui_helpers.split_code_segments(text)
+    assert segments == [
+        ("text", "Given this code:"),
+        ("code", "x = 1"),
+        ("text", "What is x?"),
+    ]
+
+
+def test_split_code_segments_plain_text_is_one_text_segment():
+    assert ui_helpers.split_code_segments("just a question") == [
+        ("text", "just a question")
+    ]
+
+
+def test_split_code_segments_empty():
+    assert ui_helpers.split_code_segments("") == [("text", "")]
+
+
+def test_answered_and_all_answered():
+    answers = {0: 1, 1: 0, 2: None}
+    assert ui_helpers.answered_count(answers) == 2
+    assert not ui_helpers.all_answered(answers, 3)
+    assert ui_helpers.all_answered({0: 1, 1: 0, 2: 3}, 3)
+    # Zero total is never "all answered".
+    assert not ui_helpers.all_answered({}, 0)
+
+
+def test_answers_to_list_defaults_missing_to_zero():
+    assert ui_helpers.answers_to_list({0: 2, 2: 3}, 4) == [2, 0, 3, 0]
+
+
+def test_split_recommendations_partitions_by_kind():
+    recs = [
+        {"kind": "video", "title": "V1"},
+        {"kind": "article", "title": "A1"},
+        {"kind": "video", "title": "V2"},
+    ]
+    videos, articles = ui_helpers.split_recommendations(recs)
+    assert [v["title"] for v in videos] == ["V1", "V2"]
+    assert [a["title"] for a in articles] == ["A1"]
+
+
+def test_per_topic_rows_orders_names_and_flags_gaps():
+    enabled = [{"id": "a", "name": "Topic A"}, {"id": "b", "name": "Topic B"}]
+    accuracy = {"b": 0.2, "a": 1.0}
+    rows = ui_helpers.per_topic_rows(accuracy, enabled, ["b"])
+    assert [r["topic_id"] for r in rows] == ["a", "b"]  # enabled order, not dict order
+    assert rows[0] == {"topic_id": "a", "name": "Topic A", "accuracy": 1.0, "is_gap": False}
+    assert rows[1]["is_gap"] is True
+
+
+def test_history_rows_and_scores():
+    attempts = [
+        {"attempt_number": 1, "timestamp": "2026-01-01T10:00:00.1", "score": 0.5,
+         "passed": False, "gap_topics": ["b"]},
+        {"attempt_number": 2, "timestamp": "2026-01-02T10:00:00", "score": 0.9,
+         "passed": True, "gap_topics": []},
+    ]
+    rows = ui_helpers.history_rows(attempts)
+    assert rows[0]["Result"] == "FAIL" and rows[0]["Score"] == "50%"
+    assert rows[0]["Gap topics"] == "b"
+    assert rows[1]["Result"] == "PASS" and rows[1]["Gap topics"] == "—"
+    assert rows[0]["Date"] == "2026-01-01T10:00:00"  # trimmed to 19 chars
+    assert ui_helpers.history_scores(attempts) == [0.5, 0.9]
+
+
+def test_friendly_error_surfaces_runtime_message():
+    exc = RuntimeError("Missing API key for LLM provider 'openai': set OPENAI_API_KEY")
+    msg = ui_helpers.friendly_error(exc)
+    assert "OPENAI_API_KEY" in msg
+    assert "Traceback" not in msg
+
+
+def test_friendly_error_wraps_unexpected():
+    assert ui_helpers.friendly_error(TypeError("boom")).startswith("Something went wrong")

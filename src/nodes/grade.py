@@ -105,7 +105,9 @@ def _print_report(
             print(f"    Why: {question['explanation']}")
 
 
-def grade_node(state: QuizState, *, quiz_config: dict | None = None) -> dict:
+def grade_node(
+    state: QuizState, *, quiz_config: dict | None = None, verbose: bool = True
+) -> dict:
     """Score the quiz, print a report, and flag pass/fail.
 
     Reads state: questions, user_answers, enabled_topics.
@@ -114,6 +116,10 @@ def grade_node(state: QuizState, *, quiz_config: dict | None = None) -> dict:
     `quiz_config` (the parsed `quiz` block from topics.yaml) supplies
     pass_threshold; it defaults to loading topics.yaml so the graph can call the
     node with just `state`, while tests inject a config.
+
+    `verbose` gates the printed results report. It defaults to True so the graph
+    and CLI print exactly as before; the service layer passes verbose=False to
+    keep request/response output clean (it renders results itself).
     """
     if quiz_config is None:
         quiz_config = load_config()["quiz"]
@@ -126,15 +132,16 @@ def grade_node(state: QuizState, *, quiz_config: dict | None = None) -> dict:
     score, per_topic_accuracy = _score(questions, user_answers)
     passed = score >= pass_threshold
 
-    _print_report(
-        questions,
-        user_answers,
-        score,
-        per_topic_accuracy,
-        names,
-        passed,
-        pass_threshold,
-    )
+    if verbose:
+        _print_report(
+            questions,
+            user_answers,
+            score,
+            per_topic_accuracy,
+            names,
+            passed,
+            pass_threshold,
+        )
 
     return {
         "score": score,

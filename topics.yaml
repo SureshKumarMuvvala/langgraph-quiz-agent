@@ -1,6 +1,9 @@
 # topics.yaml — flip `completed` to true as the course progresses.
 # The quiz only draws from topics where completed: true.
 
+llm:
+  provider: anthropic         # anthropic | openai
+
 quiz:
   num_questions: 20
   pass_threshold: 0.70        # below this -> recommendations flow

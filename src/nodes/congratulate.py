@@ -12,17 +12,21 @@ from __future__ import annotations
 from src.state import QuizState
 
 
-def congratulate_node(state: QuizState) -> dict:
+def congratulate_node(state: QuizState, *, verbose: bool = True) -> dict:
     """Print a pass message with the score; note recommendations were skipped.
 
     Reads state: score.
     Writes state: nothing.
+
+    `verbose` gates the printed message; it defaults to True so the graph and CLI
+    print as before, while the service layer passes verbose=False.
     """
     score = state.get("score", 0.0)
 
-    print("\n" + "=" * 60)
-    print(f"🎉 You passed! Score: {score:.0%}")
-    print("=" * 60)
-    print("No knowledge gaps above threshold — recommendations skipped.")
+    if verbose:
+        print("\n" + "=" * 60)
+        print(f"🎉 You passed! Score: {score:.0%}")
+        print("=" * 60)
+        print("No knowledge gaps above threshold — recommendations skipped.")
 
     return {}

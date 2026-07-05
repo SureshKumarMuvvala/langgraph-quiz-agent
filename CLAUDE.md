@@ -54,3 +54,67 @@ load_config -> generate_quiz -> administer_test -> grade
   src/graph.py, main.py at repo root.
 - Type hints everywhere. Docstring on every node explaining its state reads/writes.
 - CLI output should be clean and readable (plain print is fine; rich is optional).
+
+## LLM providers
+The LLM provider is selectable between two backends:
+- **anthropic** — ChatAnthropic, model `claude-sonnet-4-6`
+- **openai** — ChatOpenAI, model `gpt-4o-mini`
+
+Both run at temperature 0.7 and both go through `.with_structured_output()` in
+`generate_structured` (LangChain normalizes each provider's tool-calling into the
+same interface). Only the SELECTED provider's API key is required
+(`ANTHROPIC_API_KEY` or `OPENAI_API_KEY`); a missing key raises RuntimeError
+naming the exact var.
+
+Provider is resolved by `src.llm.resolve_provider()`, precedence highest-first:
+1. explicit argument / runtime override via `set_provider()` (used by the
+   `--provider {anthropic,openai}` CLI flag)
+2. the `LLM_PROVIDER` environment variable
+3. the `llm.provider` key in topics.yaml (default `anthropic`)
+4. the `anthropic` fallback
+
+Rule: nodes must NEVER import `ChatAnthropic`/`ChatOpenAI` directly — only
+`src/llm.py` may. Nodes talk to the model solely through `generate_structured`,
+`generate_text`, and `get_llm`.
+
+## Service layer
+`src/service.py` (`QuizService`) is a thin facade over the SAME node functions
+for request/response UIs (e.g. a web front-end) that cannot use the CLI's
+blocking `input()`. It splits one graph run into two phases:
+- `start_quiz(provider=None) -> dict` — runs load_config + generate_quiz, stores
+  the full state (with the answer key) under an in-memory uuid4 `session_id`, and
+  returns the questions with `correct_index`/`explanation` STRIPPED (a browser
+  user must not be able to read the answers from the payload).
+- `submit_answers(session_id, answers) -> dict` — validates the answers, then
+  runs grade -> (analyze_gaps + search_youtube + search_articles if failed) ->
+  save_attempt and returns the full result (now with correct answers +
+  explanations).
+- `history() -> list[dict]` — parsed attempt files, oldest first.
+
+The LangGraph graph (`src/graph.py`) remains the canonical architecture; the
+service never duplicates node logic. Printing nodes take a `verbose` flag
+(default True → CLI/graph output unchanged) that the service sets False.
+
+Rule: UI code may talk ONLY to `QuizService` — never to the nodes or the graph
+directly.
+
+## UI
+A Streamlit web app lives at `app.py` (repo root); run it with
+`uv run streamlit run app.py`. It is a thin rendering shell that talks ONLY to
+`QuizService` — never to the nodes or the graph directly. All non-trivial,
+Streamlit-free logic (completion counting, question code-block splitting,
+recommendation grouping, per-topic rows, history shaping, friendly errors) lives
+in `src/ui_helpers.py` so it stays unit-testable.
+
+Four screens driven by `st.session_state["view"]`: HOME/START (read-only course
+progress from topics.yaml, provider selector, start button), QUIZ (one question
+at a time, answers accumulate, submit only when all 20 are answered), RESULTS
+(score metric, pass/fail banner at the 70% threshold, per-topic accuracy chart,
+wrong-answer review, and — on a fail — 3 video + 3 article recommendation cards),
+and HISTORY (attempt table + score trend). A missing API key surfaces as a
+friendly `st.error` naming the env var, not a stack trace.
+
+Tests: `tests/test_ui_helpers.py` unit-tests the pure helpers;
+`tests/test_ui.py` uses `streamlit.testing.v1.AppTest` with `QuizService`
+patched (via `src.service.QuizService`) to smoke the home/quiz/results/history
+flows without network or API keys.

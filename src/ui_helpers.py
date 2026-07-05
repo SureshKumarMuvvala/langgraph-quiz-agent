@@ -1,0 +1,163 @@
+"""Pure, testable helpers for the Streamlit UI (app.py).
+
+app.py stays a thin rendering shell; anything with real logic — completion
+counting, question code-block splitting, recommendation grouping, per-topic
+accuracy rows, history table shaping, error friendliness — lives here so it can
+be unit-tested without spinning up Streamlit. Nothing in this module imports
+streamlit or touches the network.
+"""
+
+from __future__ import annotations
+
+import re
+
+# Human-readable model captions for the provider selector.
+PROVIDER_CAPTIONS: dict[str, str] = {
+    "anthropic": "Claude Sonnet 4.6",
+    "openai": "GPT-4o mini",
+}
+
+# Pass mark, mirrored from topics.yaml's quiz.pass_threshold for display only
+# (the service is the source of truth for the actual pass/fail decision).
+PASS_THRESHOLD = 0.70
+
+# Matches a ```fenced code block```; DOTALL so the body may span lines. The inner
+# group drops an optional language hint on the opening fence's first line.
+_FENCE_RE = re.compile(r"```[^\n]*\n?(.*?)```", re.DOTALL)
+
+
+def completion_stats(config: dict) -> tuple[int, int]:
+    """Return (completed_topics, total_topics) from a loaded topics.yaml config."""
+    topics = config.get("topics") or []
+    done = sum(1 for t in topics if t.get("completed") is True)
+    return done, len(topics)
+
+
+def topic_rows(config: dict) -> list[dict]:
+    """Return every topic as {id, name, completed} for the progress panel."""
+    return [
+        {
+            "id": t.get("id", ""),
+            "name": t.get("name", ""),
+            "completed": t.get("completed") is True,
+        }
+        for t in (config.get("topics") or [])
+    ]
+
+
+def split_code_segments(text: str) -> list[tuple[str, str]]:
+    """Split question text into ordered ("text"|"code", content) segments.
+
+    Fenced ```code``` blocks become ("code", body) segments (rendered via
+    st.code); everything else is ("text", chunk) (rendered via st.markdown).
+    Empty text yields a single empty text segment so callers always get output.
+    """
+    if not text:
+        return [("text", "")]
+
+    segments: list[tuple[str, str]] = []
+    last = 0
+    for match in _FENCE_RE.finditer(text):
+        before = text[last : match.start()].strip("\n")
+        if before:
+            segments.append(("text", before))
+        code = match.group(1).strip("\n")
+        segments.append(("code", code))
+        last = match.end()
+
+    tail = text[last:].strip("\n")
+    if tail:
+        segments.append(("text", tail))
+
+    return segments or [("text", text)]
+
+
+def answered_count(answers: dict[int, int]) -> int:
+    """How many questions have a recorded (non-None) answer."""
+    return sum(1 for v in answers.values() if v is not None)
+
+
+def all_answered(answers: dict[int, int], total: int) -> bool:
+    """True once every one of `total` questions has a recorded answer."""
+    return answered_count(answers) >= total > 0
+
+
+def answers_to_list(answers: dict[int, int], total: int) -> list[int]:
+    """Flatten the index->option answer map into the ordered list the service wants.
+
+    Any unanswered slot defaults to 0; callers should gate submission on
+    ``all_answered`` first, so in practice every slot is filled.
+    """
+    return [int(answers.get(i, 0) or 0) for i in range(total)]
+
+
+def split_recommendations(recs: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Partition recommendations into (videos, articles) by their `kind`."""
+    videos = [r for r in recs if r.get("kind") == "video"]
+    articles = [r for r in recs if r.get("kind") == "article"]
+    return videos, articles
+
+
+def per_topic_rows(
+    per_topic_accuracy: dict[str, float],
+    enabled_topics: list[dict],
+    gap_topics: list[str],
+) -> list[dict]:
+    """Shape per-topic accuracy into sorted rows for the results bar chart.
+
+    Each row is {topic_id, name, accuracy, is_gap}. Topics are ordered by the
+    enabled_topics order (falling back to any extra ids in the accuracy map),
+    names resolved from enabled_topics, and `is_gap` flags the weak topics.
+    """
+    names = {t["id"]: t.get("name", t["id"]) for t in enabled_topics}
+    gaps = set(gap_topics or [])
+
+    ordered_ids = [t["id"] for t in enabled_topics if t["id"] in per_topic_accuracy]
+    for tid in per_topic_accuracy:
+        if tid not in ordered_ids:
+            ordered_ids.append(tid)
+
+    return [
+        {
+            "topic_id": tid,
+            "name": names.get(tid, tid),
+            "accuracy": float(per_topic_accuracy.get(tid, 0.0)),
+            "is_gap": tid in gaps,
+        }
+        for tid in ordered_ids
+    ]
+
+
+def history_rows(attempts: list[dict]) -> list[dict]:
+    """Shape attempt records into table rows: number, date, score %, result, gaps."""
+    rows: list[dict] = []
+    for a in attempts:
+        gaps = a.get("gap_topics") or []
+        rows.append(
+            {
+                "Attempt": a.get("attempt_number", "?"),
+                "Date": str(a.get("timestamp", ""))[:19],
+                "Score": f"{a.get('score', 0.0):.0%}",
+                "Result": "PASS" if a.get("passed") else "FAIL",
+                "Gap topics": ", ".join(gaps) if gaps else "—",
+            }
+        )
+    return rows
+
+
+def history_scores(attempts: list[dict]) -> list[float]:
+    """Return the ordered list of scores for the history trend line chart."""
+    return [float(a.get("score", 0.0)) for a in attempts]
+
+
+def friendly_error(exc: Exception) -> str:
+    """Turn an exception into a one-line, user-facing message (no stack trace).
+
+    The service's key/config errors (RuntimeError, ValueError) already carry a
+    clear message naming the missing env var, so we surface that text directly;
+    anything unexpected is wrapped with a generic prefix.
+    """
+    message = str(exc).strip()
+    if isinstance(exc, (RuntimeError, ValueError, KeyError)) and message:
+        return message.strip("'\"")
+    return f"Something went wrong: {message or type(exc).__name__}"

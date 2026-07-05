@@ -71,6 +71,7 @@ def save_attempt_node(
     *,
     attempts_dir: str = "attempts",
     now: datetime | None = None,
+    verbose: bool = True,
 ) -> dict:
     """Persist this attempt to attempts/attempt_{N}.json and return nothing.
 
@@ -79,7 +80,9 @@ def save_attempt_node(
     Writes state: nothing (side-effecting file write only).
 
     `attempts_dir` and `now` are keyword-only seams for tests; real runs use the
-    repo's attempts/ directory and the wall clock.
+    repo's attempts/ directory and the wall clock. `verbose` gates the "saved"
+    confirmation print; it defaults to True so the graph and CLI print as before,
+    while the service layer passes verbose=False.
     """
     timestamp = (now or datetime.now()).isoformat()
     number = _attempt_number(state, attempts_dir)
@@ -105,5 +108,6 @@ def save_attempt_node(
         json.dumps(record, indent=2, ensure_ascii=False), encoding="utf-8"
     )
 
-    print(f"\n💾 Saved attempt #{number} to {path}")
+    if verbose:
+        print(f"\n💾 Saved attempt #{number} to {path}")
     return {}

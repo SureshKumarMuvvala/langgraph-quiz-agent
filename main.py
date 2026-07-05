@@ -108,13 +108,22 @@ def _run_graph() -> None:
     print(build_graph().get_graph().draw_mermaid())
 
 
-def _run_quiz() -> None:
-    """Load .env, build the graph, and run the full quiz flow (default mode)."""
+def _run_quiz(provider: str | None = None) -> None:
+    """Load .env, build the graph, and run the full quiz flow (default mode).
+
+    `provider` (from --provider) overrides the LLM provider before the graph
+    runs; None leaves resolution to LLM_PROVIDER / topics.yaml / the default.
+    """
     from dotenv import load_dotenv
 
+    from src import llm
     from src.graph import build_graph
 
     load_dotenv()
+    if provider is not None:
+        llm.set_provider(provider)
+    name = llm.resolve_provider()
+    print(f"LLM provider: {name} ({llm.provider_model()})")
     graph = build_graph()
     # load_config seeds enabled_topics/attempt_number/previous_gaps; the
     # recommendations reducer starts from an empty list.
@@ -137,6 +146,12 @@ def main(argv: list[str] | None = None) -> None:
         action="store_true",
         help="print the graph's mermaid diagram for visual verification",
     )
+    parser.add_argument(
+        "--provider",
+        choices=["anthropic", "openai"],
+        default=None,
+        help="override the LLM provider for this run (default: from topics.yaml)",
+    )
     args = parser.parse_args(argv)
 
     if args.history:
@@ -144,7 +159,7 @@ def main(argv: list[str] | None = None) -> None:
     elif args.graph:
         _run_graph()
     else:
-        _run_quiz()
+        _run_quiz(args.provider)
 
 
 if __name__ == "__main__":

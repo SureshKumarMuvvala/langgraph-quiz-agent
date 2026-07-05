@@ -18,6 +18,10 @@ import yaml
 _COUNT_KEYS = ("num_questions", "num_videos", "num_articles")
 _RATIO_KEYS = ("pass_threshold", "gap_topic_threshold", "retake_gap_bias")
 
+# Providers the optional `llm` block may select. Mirrors src.llm.VALID_PROVIDERS;
+# kept as a literal here so config validation stays independent of the LLM layer.
+_VALID_PROVIDERS = ("anthropic", "openai")
+
 
 def load_config(path: str = "topics.yaml") -> dict:
     """Parse and validate topics.yaml, returning the raw config dict.
@@ -40,7 +44,32 @@ def load_config(path: str = "topics.yaml") -> dict:
 
     _validate_quiz_block(raw.get("quiz"))
     _validate_topics(raw.get("topics"))
+    _validate_llm_block(raw.get("llm"))
     return raw
+
+
+def _validate_llm_block(llm: object) -> None:
+    """Validate the optional `llm` block: provider must be a known provider.
+
+    The block is optional (provider resolution defaults to "anthropic"), but if
+    present its `provider` must be one of the supported values.
+
+    Raises:
+        ValueError: if `llm` is not a mapping or names an unknown provider.
+    """
+    if llm is None:
+        return
+    if not isinstance(llm, dict):
+        raise ValueError("Config 'llm' block must be a mapping.")
+
+    provider = llm.get("provider")
+    if provider is None:
+        return
+    if provider not in _VALID_PROVIDERS:
+        raise ValueError(
+            f"Unknown LLM provider {provider!r} in 'llm' block; valid options: "
+            f"{', '.join(_VALID_PROVIDERS)}."
+        )
 
 
 def _validate_quiz_block(quiz: object) -> None:

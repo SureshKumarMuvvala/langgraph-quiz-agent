@@ -12,6 +12,65 @@ scope of the [LangGraph Python docs](https://docs.langchain.com/oss/python/langg
 Each attempt is persisted to `attempts/attempt_N.json` for history and retake
 biasing.
 
+## Documentation
+
+- [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — system context, the LangGraph
+  flow (with the `operator.add` reducer), a failing-attempt sequence diagram,
+  the `QuizState` / `topics.yaml` / attempt schemas, and design decisions.
+- [`docs/SITEMAP.md`](docs/SITEMAP.md) — the Streamlit UI map: every screen, its
+  elements, the `QuizService` call behind it, and its `st.session_state` reads/writes.
+- [`docs/DEMO_GUIDE.md`](docs/DEMO_GUIDE.md) — a 5–7 minute mentor demo script
+  with per-beat talking points and Q&A prep.
+
+## System context
+
+```mermaid
+flowchart TB
+    Learner(["Learner"])
+
+    subgraph Frontends["Front-ends"]
+        CLI["CLI (main.py)"]
+        UI["Streamlit UI (app.py)"]
+    end
+
+    subgraph Core["Application core"]
+        Service["QuizService (src/service.py)"]
+        Graph["LangGraph StateGraph (src/graph.py)"]
+        Nodes["Nodes (src/nodes/*.py)"]
+        LLMSeam["LLM seam (src/llm.py)"]
+        SearchSeam["Search seam (src/search_clients.py)"]
+    end
+
+    subgraph External["External systems"]
+        Anthropic["Anthropic — claude-sonnet-4-6"]
+        OpenAI["OpenAI — gpt-4o-mini"]
+        YouTube["YouTube Data API v3"]
+        Tavily["Tavily search"]
+    end
+
+    subgraph Storage["Local files"]
+        Topics["topics.yaml"]
+        Attempts["attempts/ store"]
+    end
+
+    Learner --> CLI
+    Learner --> UI
+    UI --> Service
+    CLI --> Graph
+    Service --> Nodes
+    Graph --> Nodes
+
+    Nodes --> LLMSeam
+    Nodes --> SearchSeam
+    Nodes --> Topics
+    Nodes --> Attempts
+
+    LLMSeam --> Anthropic
+    LLMSeam --> OpenAI
+    SearchSeam --> YouTube
+    SearchSeam --> Tavily
+```
+
 ## Setup
 
 Requires Python 3.11+ and [`uv`](https://docs.astral.sh/uv/).
@@ -64,14 +123,26 @@ previous gaps), and `num_videos` / `num_articles`.
 ## Running
 
 ```bash
-uv run python main.py            # take the 20-question quiz (default)
+uv run python main.py            # take the 20-question quiz (default, CLI)
 uv run python main.py --history  # print past attempts + a score trend
 uv run python main.py --graph    # print the graph's mermaid diagram
+uv run python main.py --provider openai   # override the LLM provider for one run
 ```
 
-During the quiz, answer each question with `a`/`b`/`c`/`d` (or `q` to quit). On a
-failing score you'll get a targeted study plan; on a passing score you'll be
+During the CLI quiz, answer each question with `a`/`b`/`c`/`d` (or `q` to quit).
+On a failing score you'll get a targeted study plan; on a passing score you'll be
 congratulated and recommendations are skipped. Either way the attempt is saved.
+
+### Web UI (Streamlit)
+
+```bash
+uv run streamlit run app.py      # Home -> Quiz -> Results -> History in the browser
+```
+
+The web app is a thin shell over `QuizService`: pick a provider on the Home
+screen, answer the 20 questions one at a time, and see your score, per-topic
+accuracy, wrong-answer review, and (on a fail) the 3 videos + 3 articles. See
+[`docs/SITEMAP.md`](docs/SITEMAP.md) for the full screen map.
 
 ## Running the tests
 

@@ -25,12 +25,18 @@ def _print_group(header: str, items: list[dict], names: dict[str, str]) -> None:
         print(f"    why: {rec.get('why', '')}  [{topic_name}]")
 
 
-def present_recommendations_node(state: QuizState) -> dict:
+def present_recommendations_node(state: QuizState, *, verbose: bool = True) -> dict:
     """Print the below-threshold study plan (gap topics + videos + articles).
 
     Reads state: score, gap_topics, gap_summary, enabled_topics, recommendations.
     Writes state: nothing.
+
+    `verbose` gates the printed study plan; it defaults to True so the graph and
+    CLI print as before, while the service layer passes verbose=False.
     """
+    if not verbose:
+        return {}
+
     score = state.get("score", 0.0)
     names = {t["id"]: t["name"] for t in state.get("enabled_topics") or []}
     gap_topics = state.get("gap_topics") or []
