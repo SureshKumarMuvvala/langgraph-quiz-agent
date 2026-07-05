@@ -114,6 +114,34 @@ def test_split_recommendations_partitions_by_kind():
     assert [a["title"] for a in articles] == ["A1"]
 
 
+def test_recommendation_notice_names_backend_and_key_on_failure():
+    errors = [
+        {"kind": "video", "source": "youtube", "message": "RuntimeError: no key"}
+    ]
+    msg = ui_helpers.recommendation_notice("video", errors)
+    assert "YouTube search failed" in msg
+    assert "RuntimeError: no key" in msg
+    assert "YOUTUBE_API_KEY" in msg
+
+
+def test_recommendation_notice_article_maps_to_tavily_key():
+    errors = [{"kind": "article", "source": "tavily", "message": "boom"}]
+    msg = ui_helpers.recommendation_notice("article", errors)
+    assert "Tavily search failed" in msg
+    assert "TAVILY_API_KEY" in msg
+
+
+def test_recommendation_notice_generic_when_no_matching_error():
+    # An error for the OTHER kind must not be attributed to this one.
+    errors = [{"kind": "article", "source": "tavily", "message": "boom"}]
+    assert ui_helpers.recommendation_notice("video", errors) == (
+        "No recommendations could be generated for this attempt."
+    )
+    assert ui_helpers.recommendation_notice("video", []) == (
+        "No recommendations could be generated for this attempt."
+    )
+
+
 def test_per_topic_rows_orders_names_and_flags_gaps():
     enabled = [{"id": "a", "name": "Topic A"}, {"id": "b", "name": "Topic B"}]
     accuracy = {"b": 0.2, "a": 1.0}

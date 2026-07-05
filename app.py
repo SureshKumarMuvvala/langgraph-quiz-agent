@@ -357,10 +357,19 @@ def _render_results() -> None:
         videos, articles = ui_helpers.split_recommendations(
             results.get("recommendations") or []
         )
+        search_errors = results.get("search_errors") or []
+
         st.subheader("🎬 Recommended videos")
-        _render_rec_cards(videos, names)
+        if videos:
+            _render_rec_cards(videos, names)
+        else:
+            st.info(ui_helpers.recommendation_notice("video", search_errors))
+
         st.subheader("📄 Recommended articles")
-        _render_rec_cards(articles, names)
+        if articles:
+            _render_rec_cards(articles, names)
+        else:
+            st.info(ui_helpers.recommendation_notice("article", search_errors))
 
     retake_col, history_col = st.columns(2)
     with retake_col:

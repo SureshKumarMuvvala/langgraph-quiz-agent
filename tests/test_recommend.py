@@ -183,6 +183,73 @@ def test_hallucinated_and_non_gap_picks_are_dropped(monkeypatch):
     assert recs[0]["gap_topic_id"] == "interrupts_hitl"
 
 
+# --- search-backend failures surface, never sink the node silently -------
+
+
+def test_youtube_failure_records_search_error_and_empty_recs(monkeypatch):
+    """A raising youtube_search yields empty recs BUT a structured search_error."""
+
+    def boom(query, max_results=5):
+        raise RuntimeError("Missing required environment variable YOUTUBE_API_KEY.")
+
+    fake_llm = _FakeLLM(_queries(("interrupts_hitl", "q")))
+    monkeypatch.setattr(llm, "generate_structured", fake_llm)
+    monkeypatch.setattr(search_clients, "youtube_search", boom)
+
+    result = search_youtube_node(STATE, quiz_config=QUIZ_CONFIG)
+
+    assert result["recommendations"] == []
+    errors = result["search_errors"]
+    assert len(errors) == 1
+    assert errors[0]["kind"] == "video"
+    assert errors[0]["source"] == "youtube"
+    assert "YOUTUBE_API_KEY" in errors[0]["message"]
+    assert "RuntimeError" in errors[0]["message"]
+
+
+def test_article_failure_records_search_error_and_empty_recs(monkeypatch):
+    """A raising article_search yields empty recs BUT a structured search_error."""
+
+    def boom(query, max_results=5):
+        raise RuntimeError("Missing required environment variable TAVILY_API_KEY.")
+
+    fake_llm = _FakeLLM(_queries(("persistence", "q")))
+    monkeypatch.setattr(llm, "generate_structured", fake_llm)
+    monkeypatch.setattr(search_clients, "article_search", boom)
+
+    result = search_articles_node(STATE, quiz_config=QUIZ_CONFIG)
+
+    assert result["recommendations"] == []
+    errors = result["search_errors"]
+    assert len(errors) == 1
+    assert errors[0]["kind"] == "article"
+    assert errors[0]["source"] == "tavily"
+    assert "TAVILY_API_KEY" in errors[0]["message"]
+
+
+def test_successful_search_records_no_search_errors(monkeypatch):
+    """A healthy search never adds a search_errors key."""
+
+    def fake_search(query, max_results=5):
+        return [_video("A"), _video("B"), _video("C")]
+
+    fake_llm = _FakeLLM(
+        _queries(("interrupts_hitl", "q")),
+        _picks(
+            ("https://www.youtube.com/watch?v=A", "interrupts_hitl", "w"),
+            ("https://www.youtube.com/watch?v=B", "persistence", "w"),
+            ("https://www.youtube.com/watch?v=C", "streaming", "w"),
+        ),
+    )
+    monkeypatch.setattr(llm, "generate_structured", fake_llm)
+    monkeypatch.setattr(search_clients, "youtube_search", fake_search)
+
+    result = search_youtube_node(STATE, quiz_config=QUIZ_CONFIG)
+
+    assert len(result["recommendations"]) == 3
+    assert "search_errors" not in result
+
+
 def test_no_gap_topics_returns_empty_without_calling_llm(monkeypatch):
     called = {"n": 0}
 

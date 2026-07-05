@@ -1,9 +1,9 @@
 """LangGraph state schema for the quiz agent.
 
 `QuizState` is the single TypedDict threaded through every node in the
-StateGraph. The `recommendations` key uses an `operator.add` reducer so the two
-parallel search nodes (search_youtube || search_articles) can each return a list
-and have LangGraph merge them cleanly.
+StateGraph. The `recommendations` and `search_errors` keys use an `operator.add`
+reducer so the two parallel search nodes (search_youtube || search_articles) can
+each return a list and have LangGraph merge them cleanly.
 """
 
 from typing import TypedDict, Annotated
@@ -21,4 +21,5 @@ class QuizState(TypedDict):
     gap_topics: list[str]
     gap_summary: str
     recommendations: Annotated[list[dict], operator.add]
+    search_errors: Annotated[list[dict], operator.add]
     passed: bool

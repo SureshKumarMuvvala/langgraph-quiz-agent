@@ -76,7 +76,21 @@ def _failing_results() -> dict:
              "explanation": "Because the docs say so."}
         ],
         "recommendations": recs,
+        "search_errors": [],
     }
+
+
+def _failing_results_youtube_down() -> dict:
+    """Failing payload where the YouTube search failed: no videos, 3 articles."""
+    results = _failing_results()
+    results["recommendations"] = [
+        r for r in results["recommendations"] if r["kind"] == "article"
+    ]
+    results["search_errors"] = [
+        {"kind": "video", "source": "youtube",
+         "message": "RuntimeError: Missing required environment variable YOUTUBE_API_KEY."}
+    ]
+    return results
 
 
 class _FakeService:
@@ -220,6 +234,31 @@ def test_results_view_shows_three_plus_three_recommendations():
 
     # Failing banner surfaced as an error, not a stack trace.
     assert any("FAILED" in e.value for e in at.error)
+
+
+def test_results_empty_video_section_shows_failure_notice_not_bare_header():
+    at = AppTest.from_file(_APP, default_timeout=_TIMEOUT)
+    at.session_state["view"] = "results"
+    at.session_state["results"] = _failing_results_youtube_down()
+    at.session_state["start_meta"] = {"enabled_topics": _ENABLED, "previous_gaps": []}
+    at.run()
+
+    assert not at.exception
+
+    # Both section headers still render...
+    subheaders = [s.value for s in at.subheader]
+    assert "🎬 Recommended videos" in subheaders
+    assert "📄 Recommended articles" in subheaders
+
+    # ...but the empty video section shows a WHY notice, not a bare header.
+    infos = " ".join(i.value for i in at.info)
+    assert "YouTube search failed" in infos
+    assert "YOUTUBE_API_KEY" in infos
+
+    # The independent article search still rendered its three cards.
+    markdown_blob = " ".join(m.value for m in at.markdown)
+    for i in range(3):
+        assert f"Article {i}" in markdown_blob
 
 
 def test_history_view_empty_state(monkeypatch):

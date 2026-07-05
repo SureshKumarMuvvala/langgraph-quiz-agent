@@ -236,7 +236,8 @@ are the node functions, matching each node's docstring.
 | `gap_topics` | `list[str]` | `analyze_gaps` | `search_youtube`, `search_articles`, `present_recommendations`, `save_attempt` |
 | `gap_summary` | `str` | `analyze_gaps` | `search_youtube`, `search_articles`, `present_recommendations`, `save_attempt` |
 | `recommendations` | `Annotated[list[dict], operator.add]` | `search_youtube`, `search_articles` (append-only) | `present_recommendations`, `save_attempt` |
-| `passed` | `bool` | `grade` | `route_after_grade`, `congratulate`, `save_attempt` |
+| `search_errors` | `Annotated[list[dict], operator.add]` | `search_youtube`, `search_articles` (append-only, only on a failed search) | `present_recommendations`, UI results |
+| `passed` | `bool` | `grade` | `route_after_grade`, `analyze_gaps`, `congratulate`, `save_attempt` |
 
 ### `topics.yaml` schema
 
@@ -336,6 +337,27 @@ uuid4 `session_id` and returns questions with `correct_index` and `explanation`
 removed (`_public_question`). A browser devtools user therefore cannot read the
 answers straight out of the response payload; the answer key is only revealed by
 `submit_answers` once grading is done.
+
+**Why a failed attempt always yields gaps (and never a bare "Recommended
+videos" header).** `analyze_gaps` first applies the strict rule: any topic whose
+per-topic accuracy is below the **60%** `gap_topic_threshold`, ranked worst-first
+(ties broken by most questions missed). But a learner can fail overall — below
+the **70%** `pass_threshold` — while every topic still sits *at or above* the 60%
+gap line (e.g. two topics both at exactly 60%), which under the strict rule alone
+produced an empty gap list, no search queries, and a study plan with empty
+sections. So on a failed attempt (`passed is False`) the node guarantees a
+non-empty result: if the strict set has fewer than `min(2, enabled topics)`
+entries, it tops it up with the lowest-accuracy **relative weak spots** — topics
+still below the pass bar (accuracy `< pass_threshold`) but not under the gap line,
+so an *aced* topic is never recommended. Because a failing overall score
+mathematically guarantees at least one topic below the pass bar, this pool is
+always non-empty. When the fallback fires, `gap_summary` is framed as "relative
+weak spots" so the downstream search queries are worded as reinforcement rather
+than remediation. Defensively, if a search backend itself raises (missing key,
+quota, network) the search node records a `search_errors` entry instead of
+silently contributing zero items, and `present_recommendations` / the Streamlit
+results page render a visible reason ("YouTube search failed: … — check
+YOUTUBE_API_KEY") in place of the empty section.
 
 **Why recommendations refresh on retake with zero extra logic.** Nothing in the
 recommendation path is cached or keyed to a specific quiz. Each retake calls

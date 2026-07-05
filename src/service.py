@@ -133,7 +133,8 @@ class QuizService:
 
         Returns the complete result: score, passed, per_topic_accuracy,
         gap_topics, gap_summary, wrong_questions (now WITH correct answer text and
-        explanation), recommendations, and attempt_number.
+        explanation), recommendations, search_errors (any failed search backends),
+        and attempt_number.
 
         Raises:
             KeyError: if session_id is unknown.
@@ -163,10 +164,16 @@ class QuizService:
             congratulate_node(state, verbose=False)
         else:
             state.update(analyze_gaps_node(state))
-            merged: list[dict] = []
-            merged.extend(search_youtube_node(state)["recommendations"])
-            merged.extend(search_articles_node(state)["recommendations"])
-            state["recommendations"] = merged
+            # Reproduce the graph's operator.add reducers by hand: concatenate
+            # each parallel search node's recommendations AND any search_errors.
+            youtube = search_youtube_node(state)
+            articles = search_articles_node(state)
+            state["recommendations"] = (
+                youtube["recommendations"] + articles["recommendations"]
+            )
+            state["search_errors"] = (
+                youtube.get("search_errors", []) + articles.get("search_errors", [])
+            )
             present_recommendations_node(state, verbose=False)
 
         save_attempt_node(state, verbose=False)
@@ -180,6 +187,7 @@ class QuizService:
             "gap_summary": state.get("gap_summary") or "",
             "wrong_questions": _wrong_questions(questions, state["user_answers"]),
             "recommendations": state.get("recommendations") or [],
+            "search_errors": state.get("search_errors") or [],
         }
 
     def history(self) -> list[dict]:

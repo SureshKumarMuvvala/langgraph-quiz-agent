@@ -139,6 +139,29 @@ def split_recommendations(recs: list[dict]) -> tuple[list[dict], list[dict]]:
     return videos, articles
 
 
+# Per-kind display label + the env var to check when that search backend fails.
+_RECOMMENDATION_SOURCES: dict[str, tuple[str, str]] = {
+    "video": ("YouTube", "YOUTUBE_API_KEY"),
+    "article": ("Tavily", "TAVILY_API_KEY"),
+}
+
+
+def recommendation_notice(kind: str, search_errors: list[dict]) -> str:
+    """Explain why a recommendation group is empty — never a bare header.
+
+    If ``search_errors`` records a failure for this ``kind`` (video/article), the
+    message names the backend and the env var to check; otherwise it falls back to
+    a generic "nothing could be generated" line. Callers render this (as an
+    ``st.info``) only when the group actually has no items.
+    """
+    for err in search_errors or []:
+        if err.get("kind") == kind:
+            label, key = _RECOMMENDATION_SOURCES.get(kind, (kind, "the API key"))
+            reason = err.get("message") or "unknown error"
+            return f"{label} search failed: {reason} — check {key}."
+    return "No recommendations could be generated for this attempt."
+
+
 def per_topic_rows(
     per_topic_accuracy: dict[str, float],
     enabled_topics: list[dict],

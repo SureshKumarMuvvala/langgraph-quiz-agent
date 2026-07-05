@@ -139,6 +139,10 @@ def _install(monkeypatch, tmp_path: Path) -> _Harness:
 _FAIL_ANSWERS = [0] * 11 + [1] * 9
 # 17 correct -> 85%, above the 70% pass threshold.
 _PASS_ANSWERS = [0] * 17 + [1] * 3
+# 12 correct: 6/10 in EACH topic block -> both topics exactly at the 0.60 gap
+# threshold, overall 0.60 < 0.70 -> FAIL with NO below-threshold topic. This is
+# the exact bug scenario: strict rule finds nothing, the fallback must fill it.
+_THRESHOLD_ANSWERS = [0] * 6 + [1] * 4 + [0] * 6 + [1] * 4
 
 
 def test_start_quiz_returns_20_questions_stripped_of_answers(tmp_path, monkeypatch):
@@ -198,6 +202,58 @@ def test_failing_submission_returns_recs_and_writes_attempt(tmp_path, monkeypatc
     assert abs(saved["score"] - 0.55) < 1e-9
     assert saved["gap_topics"] == ["b"]
     assert len(saved["recommendations"]) == 6
+
+
+def test_failed_at_threshold_still_yields_gaps_and_recs(tmp_path, monkeypatch):
+    """Regression for the empty-recommendations bug.
+
+    Both topics land exactly at the 0.60 gap threshold (not below it) yet the
+    attempt fails overall — previously this produced empty gap_topics and bare
+    "Recommended videos/articles" headers. The fallback must now surface the two
+    weakest topics and the searches must return the full 3 + 3.
+    """
+    harness = _install(monkeypatch, tmp_path)
+    service = QuizService()
+    start = service.start_quiz()
+
+    result = service.submit_answers(start["session_id"], _THRESHOLD_ANSWERS)
+
+    assert result["passed"] is False
+    assert abs(result["score"] - 0.60) < 1e-9
+    # No topic is below the gap threshold, so the fallback fills the two weakest.
+    assert result["gap_topics"] == ["a", "b"]
+
+    videos = [r for r in result["recommendations"] if r["kind"] == "video"]
+    articles = [r for r in result["recommendations"] if r["kind"] == "article"]
+    assert len(videos) == 3
+    assert len(articles) == 3
+    assert result["search_errors"] == []
+
+
+def test_youtube_failure_isolated_articles_still_returned(tmp_path, monkeypatch):
+    """A YouTube outage empties videos + records an error but never sinks articles."""
+    harness = _install(monkeypatch, tmp_path)
+
+    def boom(_query, _max_results=5):
+        raise RuntimeError("Missing required environment variable YOUTUBE_API_KEY.")
+
+    monkeypatch.setattr(search_clients, "youtube_search", boom)
+
+    service = QuizService()
+    start = service.start_quiz()
+    result = service.submit_answers(start["session_id"], _FAIL_ANSWERS)
+
+    videos = [r for r in result["recommendations"] if r["kind"] == "video"]
+    articles = [r for r in result["recommendations"] if r["kind"] == "article"]
+    assert videos == []          # the failed backend contributes nothing...
+    assert len(articles) == 3    # ...but the independent article search is intact.
+
+    assert len(result["search_errors"]) == 1
+    err = result["search_errors"][0]
+    assert err["kind"] == "video" and err["source"] == "youtube"
+    assert "YOUTUBE_API_KEY" in err["message"]
+    # The article backend was still hit exactly once.
+    assert harness.calls["articles"] == 1
 
 
 def test_passing_submission_no_recs_and_search_not_called(tmp_path, monkeypatch):
