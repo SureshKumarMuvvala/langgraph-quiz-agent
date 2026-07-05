@@ -1,0 +1,30 @@
+# topics.yaml — flip `completed` to true as the course progresses.
+# The quiz only draws from topics where completed: true.
+
+quiz:
+  num_questions: 20
+  pass_threshold: 0.70        # below this -> recommendations flow
+  gap_topic_threshold: 0.60   # per-topic accuracy below this = knowledge gap
+  retake_gap_bias: 0.40       # 40% of retake questions target previous gaps
+  num_videos: 3
+  num_articles: 3
+
+topics:
+  - {id: overview,             name: "LangGraph Overview & Core Concepts (why graphs, agents vs workflows)", completed: true}
+  - {id: graph_api,            name: "Graph API — StateGraph, nodes, edges, conditional edges, compile",     completed: true}
+  - {id: state_reducers,       name: "State, Schemas & Reducers (TypedDict, Annotated, add_messages)",       completed: false}
+  - {id: workflows_agents,     name: "Workflows & Agent Architectures (prompt chaining, routing, orchestrator-worker, evaluator-optimizer, ReAct)", completed: false}
+  - {id: functional_api,       name: "Functional API — @entrypoint and @task",                               completed: false}
+  - {id: persistence,          name: "Persistence & Checkpointers (threads, MemorySaver, SqliteSaver)",      completed: false}
+  - {id: durable_execution,    name: "Durable Execution & fault tolerance",                                  completed: false}
+  - {id: memory,               name: "Memory — short-term vs long-term, stores",                             completed: false}
+  - {id: context,              name: "Context Engineering & Runtime Context",                                completed: false}
+  - {id: tools,                name: "Tools & Tool Calling (ToolNode, binding tools, handling errors)",      completed: false}
+  - {id: streaming,            name: "Streaming — modes: values, updates, messages, custom",                 completed: false}
+  - {id: interrupts_hitl,      name: "Human-in-the-Loop — interrupt(), Command, resume",                     completed: false}
+  - {id: time_travel,          name: "Time Travel — checkpoint history, replay, fork",                       completed: false}
+  - {id: subgraphs,            name: "Subgraphs — composition, state mapping",                               completed: false}
+  - {id: multi_agent,          name: "Multi-Agent Systems — supervisor, swarm, handoffs",                    completed: false}
+  - {id: mcp,                  name: "MCP Integration with LangGraph agents",                                completed: false}
+  - {id: deployment,           name: "Deployment — Agent Server, langgraph.json, platform options",          completed: false}
+  - {id: observability,        name: "LangSmith Studio, tracing & debugging",                                completed: false}
