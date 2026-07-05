@@ -11,6 +11,10 @@ quiz:
   retake_gap_bias: 0.40       # 40% of retake questions target previous gaps
   num_videos: 3
   num_articles: 3
+  timer:                      # backend-only switch — no UI setting mirrors this
+    enabled: true             # false restores the untimed behavior everywhere
+    minutes: 20               # total time for the whole 20-question quiz
+    grace_seconds: 15         # network/rerun slack before a submit counts as late
 
 topics:
   - {id: overview,             name: "LangGraph Overview & Core Concepts (why graphs, agents vs workflows)", completed: true}

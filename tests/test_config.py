@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from src.config import enabled_topics, load_config
+from src.config import enabled_topics, load_config, timer_settings
 from src.nodes.load_config import (
     latest_attempt_number,
     load_config_node,
@@ -126,6 +126,79 @@ def test_topic_missing_completed_raises(tmp_path):
 def test_missing_file_raises():
     with pytest.raises(ValueError, match="not found"):
         load_config("does-not-exist.yaml")
+
+
+# --- timer block ----------------------------------------------------------
+
+def test_no_timer_block_means_disabled(tmp_path):
+    """Absent timer block validates fine and normalizes to disabled."""
+    config = load_config(_write_yaml(tmp_path, _base_config()))
+    assert "timer" not in config["quiz"]
+    assert timer_settings(config) == {
+        "enabled": False,
+        "minutes": 0,
+        "grace_seconds": 0,
+    }
+
+
+def test_valid_timer_block_parses_and_normalizes(tmp_path):
+    config = _base_config()
+    config["quiz"]["timer"] = {"enabled": True, "minutes": 20, "grace_seconds": 15}
+    loaded = load_config(_write_yaml(tmp_path, config))
+    assert timer_settings(loaded) == {
+        "enabled": True,
+        "minutes": 20,
+        "grace_seconds": 15,
+    }
+
+
+def test_disabled_timer_normalizes_to_disabled_even_with_values(tmp_path):
+    """enabled:false is the single off switch regardless of the other fields."""
+    config = _base_config()
+    config["quiz"]["timer"] = {"enabled": False, "minutes": 5, "grace_seconds": 3}
+    loaded = load_config(_write_yaml(tmp_path, config))
+    assert timer_settings(loaded) == {
+        "enabled": False,
+        "minutes": 0,
+        "grace_seconds": 0,
+    }
+
+
+def test_timer_enabled_must_be_bool(tmp_path):
+    config = _base_config()
+    config["quiz"]["timer"] = {"enabled": "yes", "minutes": 20, "grace_seconds": 15}
+    with pytest.raises(ValueError, match="enabled must be a boolean"):
+        load_config(_write_yaml(tmp_path, config))
+
+
+def test_timer_minutes_must_be_positive_int(tmp_path):
+    config = _base_config()
+    config["quiz"]["timer"] = {"enabled": True, "minutes": 0, "grace_seconds": 15}
+    with pytest.raises(ValueError, match="minutes must be a positive integer"):
+        load_config(_write_yaml(tmp_path, config))
+
+
+def test_timer_minutes_rejects_bool(tmp_path):
+    config = _base_config()
+    config["quiz"]["timer"] = {"enabled": True, "minutes": True, "grace_seconds": 15}
+    with pytest.raises(ValueError, match="minutes must be a positive integer"):
+        load_config(_write_yaml(tmp_path, config))
+
+
+def test_timer_grace_seconds_must_be_non_negative_int(tmp_path):
+    config = _base_config()
+    config["quiz"]["timer"] = {"enabled": True, "minutes": 20, "grace_seconds": -1}
+    with pytest.raises(ValueError, match="grace_seconds must be a non-negative"):
+        load_config(_write_yaml(tmp_path, config))
+
+
+def test_real_topics_yaml_has_valid_timer():
+    """The shipped topics.yaml carries a valid, enabled timer block."""
+    config = load_config(str(REAL_TOPICS))
+    settings = timer_settings(config)
+    assert settings["enabled"] is True
+    assert settings["minutes"] == 20
+    assert settings["grace_seconds"] == 15
 
 
 # --- attempt numbering & previous_gaps ------------------------------------

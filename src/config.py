@@ -43,6 +43,7 @@ def load_config(path: str = "topics.yaml") -> dict:
         raise ValueError(f"Config in {path} must be a mapping at the top level.")
 
     _validate_quiz_block(raw.get("quiz"))
+    _validate_timer_block(raw["quiz"].get("timer"))
     _validate_topics(raw.get("topics"))
     _validate_llm_block(raw.get("llm"))
     return raw
@@ -70,6 +71,61 @@ def _validate_llm_block(llm: object) -> None:
             f"Unknown LLM provider {provider!r} in 'llm' block; valid options: "
             f"{', '.join(_VALID_PROVIDERS)}."
         )
+
+
+def _validate_timer_block(timer: object) -> None:
+    """Validate the optional `quiz.timer` block.
+
+    The block is optional — its absence means the quiz is untimed and every
+    downstream path keeps exactly its pre-timer behavior. When present it must
+    be a mapping with:
+      - enabled: bool
+      - minutes: positive int (total time for the whole quiz)
+      - grace_seconds: non-negative int (network/rerun slack before "late")
+
+    Raises:
+        ValueError: if any field is missing or has the wrong type/range.
+    """
+    if timer is None:
+        return
+    if not isinstance(timer, dict):
+        raise ValueError("quiz.timer must be a mapping.")
+
+    enabled = timer.get("enabled")
+    if not isinstance(enabled, bool):
+        raise ValueError(f"quiz.timer.enabled must be a boolean, got {enabled!r}.")
+
+    minutes = timer.get("minutes")
+    if isinstance(minutes, bool) or not isinstance(minutes, int) or minutes < 1:
+        raise ValueError(
+            f"quiz.timer.minutes must be a positive integer, got {minutes!r}."
+        )
+
+    grace = timer.get("grace_seconds")
+    if isinstance(grace, bool) or not isinstance(grace, int) or grace < 0:
+        raise ValueError(
+            f"quiz.timer.grace_seconds must be a non-negative integer, "
+            f"got {grace!r}."
+        )
+
+
+def timer_settings(config: dict) -> dict:
+    """Normalize the quiz.timer block into a flat, always-present settings dict.
+
+    Returns ``{"enabled": bool, "minutes": int, "grace_seconds": int}``. When the
+    timer block is absent or ``enabled: false`` the result is
+    ``{"enabled": False, "minutes": 0, "grace_seconds": 0}`` so callers can treat
+    "disabled" and "no block" identically — the single backend switch for the
+    whole timer feature.
+    """
+    timer = (config.get("quiz") or {}).get("timer")
+    if not isinstance(timer, dict) or not timer.get("enabled"):
+        return {"enabled": False, "minutes": 0, "grace_seconds": 0}
+    return {
+        "enabled": True,
+        "minutes": int(timer["minutes"]),
+        "grace_seconds": int(timer.get("grace_seconds", 0)),
+    }
 
 
 def _validate_quiz_block(quiz: object) -> None:

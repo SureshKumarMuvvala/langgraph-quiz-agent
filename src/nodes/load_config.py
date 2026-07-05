@@ -15,7 +15,7 @@ import json
 import re
 from pathlib import Path
 
-from src.config import enabled_topics, load_config
+from src.config import enabled_topics, load_config, timer_settings
 from src.state import QuizState
 
 # Matches attempt_1.json, attempt_42.json, ... and captures the number.
@@ -76,14 +76,20 @@ def load_config_node(
     """Load config and prior-attempt context; seed the graph state.
 
     Reads state: none.
-    Writes state: enabled_topics, attempt_number, previous_gaps.
+    Writes state: enabled_topics, attempt_number, previous_gaps, timer_enabled,
+        time_limit_minutes, timer_grace_seconds (the last three drive the CLI's
+        end-of-quiz enforcement and the service's live countdown).
 
     The keyword-only paths default to the repo layout for real runs; tests
     override them to point at a tmp_path.
     """
     config = load_config(config_path)
+    timer = timer_settings(config)
     return {
         "enabled_topics": enabled_topics(config),
         "attempt_number": latest_attempt_number(attempts_dir) + 1,
         "previous_gaps": previous_gaps(attempts_dir),
+        "timer_enabled": timer["enabled"],
+        "time_limit_minutes": timer["minutes"],
+        "timer_grace_seconds": timer["grace_seconds"],
     }

@@ -10,6 +10,10 @@ streamlit or touches the network.
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
+
+# Below this many seconds remaining the countdown flips to warning styling.
+COUNTDOWN_WARNING_SECONDS = 120
 
 # Human-readable model captions for the provider selector.
 PROVIDER_CAPTIONS: dict[str, str] = {
@@ -130,6 +134,46 @@ def answers_to_list(answers: dict[int, int], total: int) -> list[int]:
     ``all_answered`` first, so in practice every slot is filled.
     """
     return [int(answers.get(i, 0) or 0) for i in range(total)]
+
+
+def answers_to_option_list(answers: dict[int, int], total: int) -> list[int | None]:
+    """Flatten the answer map preserving unanswered slots as ``None``.
+
+    Unlike ``answers_to_list`` (which defaults blanks to option 0), this keeps a
+    faithful record: a question the user never touched stays ``None`` so the
+    service counts it wrong instead of crediting an accidental option 0. Used for
+    both explicit "submit incomplete" and the timer's auto-submit.
+    """
+    result: list[int | None] = []
+    for i in range(total):
+        value = answers.get(i)
+        result.append(int(value) if value is not None else None)
+    return result
+
+
+def seconds_remaining(deadline_utc_iso: str, now: datetime | None = None) -> int:
+    """Whole seconds left until an ISO-8601 UTC deadline (never negative).
+
+    The deadline is the SERVER's authoritative ``deadline_utc_iso`` from
+    ``start_quiz``; the UI recomputes the remaining time locally each tick so a
+    page refresh or rerun glitch can never extend the clock. ``now`` defaults to
+    the current UTC time; tests pin it.
+    """
+    now = now or datetime.now(timezone.utc)
+    deadline = datetime.fromisoformat(deadline_utc_iso)
+    return max(0, int((deadline - now).total_seconds()))
+
+
+def format_countdown(seconds: int) -> str:
+    """Render remaining seconds as ``MM:SS`` (e.g. 872 -> ``14:32``)."""
+    seconds = max(0, int(seconds))
+    minutes, secs = divmod(seconds, 60)
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def countdown_is_warning(seconds: int) -> bool:
+    """True once the remaining time is within the warning window (< 2 minutes)."""
+    return seconds <= COUNTDOWN_WARNING_SECONDS
 
 
 def split_recommendations(recs: list[dict]) -> tuple[list[dict], list[dict]]:

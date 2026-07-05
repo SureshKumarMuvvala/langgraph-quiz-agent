@@ -206,6 +206,9 @@ def _render_start() -> None:
             "attempt_number": payload["attempt_number"],
             "enabled_topics": payload["enabled_topics"],
             "previous_gaps": payload["previous_gaps"],
+            # Present only when the backend timer is enabled; carries the SERVER
+            # deadline the countdown derives from (never a locally computed one).
+            "timer": payload.get("timer"),
         }
         st.session_state.view = "quiz"
         st.rerun()
@@ -224,9 +227,13 @@ def _render_question_body(question: dict) -> None:
 
 
 def _submit_quiz() -> None:
-    """Grade the accumulated answers via the service and move to the results view."""
+    """Grade the accumulated answers via the service and move to the results view.
+
+    Unanswered slots are sent as ``None`` (not a default option 0) so the service
+    counts them wrong instead of possibly crediting a stray correct answer.
+    """
     total = len(st.session_state.questions)
-    answers = ui_helpers.answers_to_list(st.session_state.answers, total)
+    answers = ui_helpers.answers_to_option_list(st.session_state.answers, total)
     try:
         with st.spinner("Grading and building your study plan..."):
             results = _service().submit_answers(st.session_state.session_id, answers)
@@ -238,6 +245,53 @@ def _submit_quiz() -> None:
     st.rerun()
 
 
+def _auto_submit_quiz() -> None:
+    """Time's-up path: grade whatever answers exist so far via ``auto_submit``.
+
+    Called from the countdown fragment when the SERVER deadline is reached. The
+    partial answer map is flattened (unanswered -> ``None`` -> wrong) and the
+    service forces ``timed_out=True``. Routes to results with an app-scoped rerun
+    so the whole page leaves the quiz view (a fragment-scoped rerun would not).
+    """
+    total = len(st.session_state.questions)
+    answers = ui_helpers.answers_to_option_list(st.session_state.answers, total)
+    try:
+        results = _service().auto_submit(st.session_state.session_id, answers)
+    except Exception as exc:  # noqa: BLE001 — friendly error, no stack trace
+        st.error(ui_helpers.friendly_error(exc))
+        return
+    st.session_state.results = results
+    st.session_state.view = "results"
+    st.rerun(scope="app")
+
+
+@st.fragment(run_every="1s")
+def _render_countdown() -> None:
+    """Live countdown header — reruns every 1s in ISOLATION from the quiz form.
+
+    ``@st.fragment(run_every="1s")`` (Streamlit ≥1.37; installed 1.58) reruns ONLY
+    this function each second, so the ticking clock never resets the user's
+    current radio selection or re-renders the whole quiz. The remaining time is
+    recomputed from the server ``deadline_utc_iso`` every tick, so a refresh or
+    rerun glitch can't extend it. Under 2 minutes it flips to warning styling; at
+    zero it auto-submits whatever has been answered.
+    """
+    timer = st.session_state.start_meta.get("timer") or {}
+    if not timer.get("enabled"):
+        return
+
+    remaining = ui_helpers.seconds_remaining(timer["deadline_utc_iso"])
+    if remaining <= 0:
+        _auto_submit_quiz()
+        return
+
+    label = f"⏱ {ui_helpers.format_countdown(remaining)} remaining"
+    if ui_helpers.countdown_is_warning(remaining):
+        st.warning(f"{label} — hurry!")
+    else:
+        st.markdown(f"### {label}")
+
+
 def _render_quiz() -> None:
     """QUIZ: one question at a time with progress, navigation, and submission."""
     questions = st.session_state.questions
@@ -245,6 +299,12 @@ def _render_quiz() -> None:
     if total == 0:
         st.info("No quiz in progress. Head to Home to start one.")
         return
+
+    # Live countdown header (only when the backend timer is enabled). Rendered
+    # before the form and in its own fragment so its 1s reruns don't disturb the
+    # question widgets.
+    if (st.session_state.start_meta.get("timer") or {}).get("enabled"):
+        _render_countdown()
 
     answered = ui_helpers.answered_count(st.session_state.answers)
     idx = st.session_state.q_index
@@ -325,6 +385,23 @@ def _render_results() -> None:
             st.success(f"🎉 PASSED — above the {PASS_THRESHOLD:.0%} threshold!")
         else:
             st.error(f"📉 FAILED — below the {PASS_THRESHOLD:.0%} threshold.")
+
+    # Timer summary (only when the quiz was timed). A timed-out run gets a clear
+    # auto-submit banner plus a TIMED OUT badge on the time-taken line.
+    if results.get("timer_enabled"):
+        if results.get("timed_out"):
+            st.warning(
+                "⏰ **Time's up — your quiz was submitted automatically.** "
+                "Unanswered questions were marked wrong."
+            )
+        duration = results.get("duration_seconds")
+        limit = results.get("time_limit_minutes")
+        if duration is not None:
+            badge = " · ⏰ TIMED OUT" if results.get("timed_out") else ""
+            st.caption(
+                f"⏱ Time taken: {ui_helpers.format_countdown(duration)} "
+                f"(limit {limit} min){badge}"
+            )
 
     enabled = st.session_state.start_meta.get("enabled_topics", [])
     names = {t["id"]: t.get("name", t["id"]) for t in enabled}

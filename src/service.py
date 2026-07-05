@@ -18,6 +18,8 @@ itself, so terminal output is unchanged and the graph stays authoritative.
 from __future__ import annotations
 
 import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Callable
 
 from src import llm
 from src.nodes.analyze_gaps import analyze_gaps_node
@@ -86,10 +88,15 @@ class QuizService:
     talk ONLY to this class, never to the nodes or the graph directly.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, now: Callable[[], datetime] | None = None) -> None:
         # session_id -> full QuizState (INCLUDING the answer key). Never exposed
         # to callers directly; start_quiz returns a sanitized view.
         self._sessions: dict[str, QuizState] = {}
+        # session_id -> {"started_at", "deadline"} (aware UTC) for timed quizzes.
+        self._timers: dict[str, dict] = {}
+        # Clock seam: real runs use the wall clock (UTC); tests inject a pinned
+        # or advanceable callable so timeout math is deterministic without sleeps.
+        self._now = now or (lambda: datetime.now(timezone.utc))
 
     def start_quiz(self, provider: str | None = None) -> dict:
         """Phase 1: build a quiz and return it stripped of the answer key.
@@ -101,7 +108,13 @@ class QuizService:
 
         Returns a dict with session_id, attempt_number, enabled_topics,
         previous_gaps, and questions that have had ``correct_index`` and
-        ``explanation`` removed so a browser user cannot read the answers.
+        ``explanation`` removed so a browser user cannot read the answers. When
+        the backend timer (``quiz.timer.enabled`` in topics.yaml) is on, the
+        session records an authoritative ``started_at``/``deadline`` and the
+        payload gains a ``timer`` block ({enabled, minutes, deadline_utc_iso,
+        seconds_remaining}) so the UI counts down from the SERVER deadline and
+        never computes policy itself. When the timer is off there is no ``timer``
+        key at all — the payload is byte-for-byte the pre-timer shape.
         """
         if provider is not None:
             llm.set_provider(provider)
@@ -113,7 +126,7 @@ class QuizService:
         session_id = uuid.uuid4().hex
         self._sessions[session_id] = state
 
-        return {
+        payload = {
             "session_id": session_id,
             "attempt_number": state["attempt_number"],
             "questions": [_public_question(q) for q in state["questions"]],
@@ -121,42 +134,132 @@ class QuizService:
             "previous_gaps": state.get("previous_gaps") or [],
         }
 
-    def submit_answers(self, session_id: str, answers: list[int]) -> dict:
+        if state.get("timer_enabled"):
+            minutes = int(state["time_limit_minutes"])
+            started_at = self._now()
+            deadline = started_at + timedelta(minutes=minutes)
+            self._timers[session_id] = {
+                "started_at": started_at,
+                "deadline": deadline,
+            }
+            payload["timer"] = {
+                "enabled": True,
+                "minutes": minutes,
+                "deadline_utc_iso": deadline.isoformat(),
+                "seconds_remaining": max(
+                    0, int((deadline - started_at).total_seconds())
+                ),
+            }
+
+        return payload
+
+    def submit_answers(self, session_id: str, answers: list[int | None]) -> dict:
         """Phase 2: grade the submitted answers and finish the flow.
 
-        Validates that ``answers`` has one option index (0-3) per question, injects
+        Validates that ``answers`` has one entry per question — each an option
+        index (0-3) or ``None`` for a question the user left unanswered — injects
         them into the stored state, then runs the SAME nodes the graph runs:
         grade, then — only on a failing score — analyze_gaps plus the two search
         nodes (whose recommendations are concatenated exactly as the graph's
         reducer would) and present_recommendations, and finally save_attempt. All
         printing nodes run with verbose=False so the service path stays quiet.
 
+        For a timed quiz the elapsed time is measured against the session deadline:
+        if now is past ``deadline + grace_seconds`` the submission is flagged
+        ``timed_out`` (still graded — answered questions score normally, ``None``
+        answers count as wrong). See ``auto_submit`` for the clock-hit-zero path.
+
         Returns the complete result: score, passed, per_topic_accuracy,
         gap_topics, gap_summary, wrong_questions (now WITH correct answer text and
         explanation), recommendations, search_errors (any failed search backends),
-        and attempt_number.
+        attempt_number, and — only when the timer was enabled — timer_enabled,
+        timed_out, duration_seconds, time_limit_minutes.
 
         Raises:
             KeyError: if session_id is unknown.
-            ValueError: if answers has the wrong length or an out-of-range index.
+            ValueError: if answers has the wrong length or an out-of-range value.
         """
+        state = self._require_session(session_id)
+        answers = self._validate_answers(state["questions"], answers)
+        return self._finish(session_id, state, answers, forced_timeout=False)
+
+    def auto_submit(self, session_id: str, answers: list[int | None]) -> dict:
+        """Clock-hit-zero submission: grade whatever answers exist, timed_out=True.
+
+        The UI calls this when the live countdown reaches zero, passing the
+        answers accumulated so far. Any missing slots (a partial list) are padded
+        with ``None`` and count as wrong. The result shape is identical to
+        ``submit_answers`` but ``timed_out`` is forced True regardless of the
+        exact clock reading.
+
+        Raises:
+            KeyError: if session_id is unknown.
+            ValueError: if an answer value is out of range.
+        """
+        state = self._require_session(session_id)
+        answers = self._validate_answers(
+            state["questions"], answers, allow_partial=True
+        )
+        return self._finish(session_id, state, answers, forced_timeout=True)
+
+    # -- internals ---------------------------------------------------------
+
+    def _require_session(self, session_id: str) -> QuizState:
+        """Return the stored state for ``session_id`` or raise KeyError."""
         if session_id not in self._sessions:
             raise KeyError(f"Unknown session_id: {session_id!r}")
+        return self._sessions[session_id]
 
-        state = self._sessions[session_id]
-        questions = state["questions"]
+    @staticmethod
+    def _validate_answers(
+        questions: list[dict],
+        answers: list[int | None],
+        *,
+        allow_partial: bool = False,
+    ) -> list[int | None]:
+        """Validate + normalize the answer list to one entry per question.
 
-        if len(answers) != len(questions):
-            raise ValueError(
-                f"Expected {len(questions)} answers, got {len(answers)}."
-            )
+        Each entry must be an option index 0-3 or ``None`` (unanswered). With
+        ``allow_partial`` (auto-submit), a short list is padded with ``None`` and
+        a long one is truncated; otherwise the length must match exactly.
+        """
+        total = len(questions)
+        answers = list(answers)
+        if allow_partial:
+            answers = answers[:total] + [None] * (total - len(answers))
+        elif len(answers) != total:
+            raise ValueError(f"Expected {total} answers, got {len(answers)}.")
+
         for i, answer in enumerate(answers):
-            if not isinstance(answer, int) or not 0 <= answer <= 3:
+            if answer is None:
+                continue
+            if isinstance(answer, bool) or not isinstance(answer, int) or not 0 <= answer <= 3:
                 raise ValueError(
-                    f"Answer {i} ({answer!r}) must be an option index 0-3."
+                    f"Answer {i} ({answer!r}) must be an option index 0-3 or None."
                 )
+        return answers
 
+    def _finish(
+        self,
+        session_id: str,
+        state: QuizState,
+        answers: list[int | None],
+        *,
+        forced_timeout: bool,
+    ) -> dict:
+        """Grade + persist a submission; shared by submit_answers and auto_submit."""
+        questions = state["questions"]
         state["user_answers"] = list(answers)
+
+        timer = self._timers.get(session_id)
+        if timer is not None:
+            now = self._now()
+            grace = int(state.get("timer_grace_seconds") or 0)
+            late = now > timer["deadline"] + timedelta(seconds=grace)
+            state["duration_seconds"] = max(
+                0, int((now - timer["started_at"]).total_seconds())
+            )
+            state["timed_out"] = bool(forced_timeout or late)
 
         state.update(grade_node(state, verbose=False))
 
@@ -178,7 +281,7 @@ class QuizService:
 
         save_attempt_node(state, verbose=False)
 
-        return {
+        result = {
             "attempt_number": state["attempt_number"],
             "score": state["score"],
             "passed": state["passed"],
@@ -189,6 +292,12 @@ class QuizService:
             "recommendations": state.get("recommendations") or [],
             "search_errors": state.get("search_errors") or [],
         }
+        if timer is not None:
+            result["timer_enabled"] = True
+            result["timed_out"] = state["timed_out"]
+            result["duration_seconds"] = state["duration_seconds"]
+            result["time_limit_minutes"] = int(state["time_limit_minutes"])
+        return result
 
     def history(self) -> list[dict]:
         """Return every persisted attempt, oldest first.

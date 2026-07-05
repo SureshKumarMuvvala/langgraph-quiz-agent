@@ -76,7 +76,8 @@ def save_attempt_node(
     """Persist this attempt to attempts/attempt_{N}.json and return nothing.
 
     Reads state: attempt_number, score, passed, per_topic_accuracy, gap_topics,
-        gap_summary, questions, user_answers, recommendations.
+        gap_summary, questions, user_answers, recommendations, timer_enabled,
+        time_limit_minutes, duration_seconds, timed_out.
     Writes state: nothing (side-effecting file write only).
 
     `attempts_dir` and `now` are keyword-only seams for tests; real runs use the
@@ -86,6 +87,7 @@ def save_attempt_node(
     """
     timestamp = (now or datetime.now()).isoformat()
     number = _attempt_number(state, attempts_dir)
+    _timer_enabled = bool(state.get("timer_enabled", False))
 
     record = {
         "attempt_number": number,
@@ -99,6 +101,13 @@ def save_attempt_node(
             state.get("questions") or [], state.get("user_answers") or []
         ),
         "recommendations": state.get("recommendations") or [],
+        # Timer metadata (neutral nulls when the quiz was untimed).
+        "timer_enabled": _timer_enabled,
+        "time_limit_minutes": (
+            state.get("time_limit_minutes") if _timer_enabled else None
+        ),
+        "duration_seconds": state.get("duration_seconds"),
+        "timed_out": bool(state.get("timed_out", False)),
     }
 
     directory = Path(attempts_dir)

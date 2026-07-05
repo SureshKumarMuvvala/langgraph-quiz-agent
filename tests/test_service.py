@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import re
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -50,6 +51,16 @@ topics:
   - {id: b, name: "Topic B", completed: true}
   - {id: c, name: "Topic C (disabled)", completed: false}
 """
+
+# Same fixture with a 20-minute timer (15s grace) enabled — for the timer tests.
+_TIMED_TOPICS_YAML = _TOPICS_YAML.replace(
+    "  num_articles: 3\n",
+    "  num_articles: 3\n"
+    "  timer:\n"
+    "    enabled: true\n"
+    "    minutes: 20\n"
+    "    grace_seconds: 15\n",
+)
 
 _ALLOC_RE = re.compile(r"^(\S+)\s+\|.*\|\s+(\d+)\s+question", re.M)
 _GAP_RE = re.compile(r"^-\s+(\S+)\s+\|", re.M)
@@ -119,9 +130,9 @@ class _Harness:
         return QuizSet(questions=questions)
 
 
-def _install(monkeypatch, tmp_path: Path) -> _Harness:
+def _install(monkeypatch, tmp_path: Path, yaml_text: str = _TOPICS_YAML) -> _Harness:
     """Write topics.yaml into tmp_path, chdir there, and wire every mock seam."""
-    (tmp_path / "topics.yaml").write_text(_TOPICS_YAML, encoding="utf-8")
+    (tmp_path / "topics.yaml").write_text(yaml_text, encoding="utf-8")
     monkeypatch.chdir(tmp_path)
 
     harness = _Harness()
@@ -299,3 +310,159 @@ def test_unknown_session_id_raises_key_error(tmp_path, monkeypatch):
     _install(monkeypatch, tmp_path)
     with pytest.raises(KeyError):
         QuizService().submit_answers("does-not-exist", [0] * 20)
+
+
+# --------------------------------------------------------------------------- #
+# Timer enforcement (server-side source of truth)
+# --------------------------------------------------------------------------- #
+class _Clock:
+    """A hand-advanced UTC clock injected into QuizService — no sleeping."""
+
+    def __init__(self, start: datetime) -> None:
+        self.t = start
+
+    def __call__(self) -> datetime:
+        return self.t
+
+    def advance(self, seconds: float) -> "_Clock":
+        self.t = self.t + timedelta(seconds=seconds)
+        return self
+
+
+_T0 = datetime(2026, 7, 5, 12, 0, 0, tzinfo=timezone.utc)
+
+
+def test_timer_disabled_leaves_payloads_free_of_timer_fields(tmp_path, monkeypatch):
+    """The untimed fixture: no timer key on start, no timer fields on submit."""
+    _install(monkeypatch, tmp_path)  # default (no timer block)
+    service = QuizService()
+    start = service.start_quiz()
+    assert "timer" not in start
+
+    result = service.submit_answers(start["session_id"], _FAIL_ANSWERS)
+    for key in ("timer_enabled", "timed_out", "duration_seconds", "time_limit_minutes"):
+        assert key not in result
+
+    saved = json.loads(
+        (tmp_path / "attempts" / "attempt_1.json").read_text(encoding="utf-8")
+    )
+    # The attempt schema still carries neutral timer metadata.
+    assert saved["timer_enabled"] is False
+    assert saved["timed_out"] is False
+    assert saved["time_limit_minutes"] is None
+    assert saved["duration_seconds"] is None
+
+
+def test_start_quiz_includes_server_deadline_when_enabled(tmp_path, monkeypatch):
+    _install(monkeypatch, tmp_path, _TIMED_TOPICS_YAML)
+    clock = _Clock(_T0)
+    start = QuizService(now=clock).start_quiz()
+
+    timer = start["timer"]
+    assert timer["enabled"] is True
+    assert timer["minutes"] == 20
+    assert timer["seconds_remaining"] == 20 * 60
+    # The deadline is the authoritative server time the UI counts down from.
+    assert timer["deadline_utc_iso"] == (_T0 + timedelta(minutes=20)).isoformat()
+
+
+def test_submit_within_limit_is_not_timed_out(tmp_path, monkeypatch):
+    _install(monkeypatch, tmp_path, _TIMED_TOPICS_YAML)
+    clock = _Clock(_T0)
+    service = QuizService(now=clock)
+    start = service.start_quiz()
+
+    clock.advance(90)  # 1m30s into the 20-minute window
+    result = service.submit_answers(start["session_id"], _FAIL_ANSWERS)
+
+    assert result["timer_enabled"] is True
+    assert result["timed_out"] is False
+    assert result["duration_seconds"] == 90
+    assert result["time_limit_minutes"] == 20
+    assert abs(result["score"] - 0.55) < 1e-9  # scoring unchanged
+
+    saved = json.loads(
+        (tmp_path / "attempts" / "attempt_1.json").read_text(encoding="utf-8")
+    )
+    assert saved["timer_enabled"] is True
+    assert saved["timed_out"] is False
+    assert saved["duration_seconds"] == 90
+    assert saved["time_limit_minutes"] == 20
+
+
+def test_submit_after_deadline_plus_grace_is_timed_out(tmp_path, monkeypatch):
+    """Past deadline+grace -> timed_out; None answers count wrong; score exact."""
+    _install(monkeypatch, tmp_path, _TIMED_TOPICS_YAML)
+    clock = _Clock(_T0)
+    service = QuizService(now=clock)
+    start = service.start_quiz()
+
+    # 11 correct (topic a fully, position 10 of topic b), rest unanswered (None).
+    answers = [0] * 11 + [None] * 9
+    clock.advance(20 * 60 + 16)  # 1s past deadline+grace(15s)
+    result = service.submit_answers(start["session_id"], answers)
+
+    assert result["timed_out"] is True
+    assert abs(result["score"] - 0.55) < 1e-9  # 11/20, None counted wrong
+    # The 9 unanswered questions are recorded as wrong with a null your_answer.
+    assert len(result["wrong_questions"]) == 9
+    assert all(wq["your_answer"] is None for wq in result["wrong_questions"])
+    assert result["gap_topics"] == ["b"]  # gap flow still runs on a timed-out fail
+
+    saved = json.loads(
+        (tmp_path / "attempts" / "attempt_1.json").read_text(encoding="utf-8")
+    )
+    assert saved["timed_out"] is True
+
+
+def test_grace_window_boundary_is_not_timed_out(tmp_path, monkeypatch):
+    """A submit at deadline+grace-1s is within the slack -> NOT timed out."""
+    _install(monkeypatch, tmp_path, _TIMED_TOPICS_YAML)
+    clock = _Clock(_T0)
+    service = QuizService(now=clock)
+    start = service.start_quiz()
+
+    clock.advance(20 * 60 + 14)  # deadline + grace(15) - 1s
+    result = service.submit_answers(start["session_id"], _FAIL_ANSWERS)
+
+    assert result["timed_out"] is False
+    assert result["duration_seconds"] == 20 * 60 + 14
+
+
+def test_auto_submit_grades_partial_and_flags_timed_out(tmp_path, monkeypatch):
+    """auto_submit with 12/20 answered: graded on 12, 8 wrong, recs still made."""
+    harness = _install(monkeypatch, tmp_path, _TIMED_TOPICS_YAML)
+    clock = _Clock(_T0)
+    service = QuizService(now=clock)
+    start = service.start_quiz()
+
+    # Only the first 12 answered (all correct: topic a 0-9, topic b 10-11).
+    partial = [0] * 12
+    clock.advance(20 * 60)  # exactly at the deadline; auto_submit forces timeout
+    result = service.auto_submit(start["session_id"], partial)
+
+    assert result["timed_out"] is True
+    assert abs(result["score"] - 0.60) < 1e-9  # 12/20
+    assert len(result["wrong_questions"]) == 8  # the 8 unanswered -> wrong
+    # Topic b (2/10) is the gap; recommendations still produced on the fail path.
+    assert result["gap_topics"] == ["b"]
+    videos = [r for r in result["recommendations"] if r["kind"] == "video"]
+    articles = [r for r in result["recommendations"] if r["kind"] == "article"]
+    assert len(videos) == 3 and len(articles) == 3
+    assert harness.calls == {"youtube": 1, "articles": 1}
+
+    saved = json.loads(
+        (tmp_path / "attempts" / "attempt_1.json").read_text(encoding="utf-8")
+    )
+    assert saved["timed_out"] is True
+    assert saved["timer_enabled"] is True
+    assert len(saved["wrong_questions"]) == 8
+
+
+def test_submit_rejects_out_of_range_answer(tmp_path, monkeypatch):
+    _install(monkeypatch, tmp_path, _TIMED_TOPICS_YAML)
+    service = QuizService(now=_Clock(_T0))
+    start = service.start_quiz()
+    bad = [0] * 19 + [7]  # 7 is not a valid option index
+    with pytest.raises(ValueError):
+        service.submit_answers(start["session_id"], bad)

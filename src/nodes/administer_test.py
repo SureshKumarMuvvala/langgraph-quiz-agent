@@ -12,12 +12,18 @@ other side effect; the answer-collection logic itself is pure.
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from src.state import QuizState
 
 # The single input seam. Tests replace this with a scripted callable; the real
 # app leaves it as the builtin `input`. Kept module-level (not a parameter) so
 # the graph can call the node with just `state`.
 input_fn = input
+
+# The clock seam for the CLI timer. Kept module-level (like input_fn) so the
+# graph can call the node with just `state`; tests can patch it to pin the clock.
+now_fn = datetime.now
 
 # Option index <-> letter mapping. Exactly four options per the project rules.
 _LETTERS = ("a", "b", "c", "d")
@@ -67,8 +73,17 @@ def _prompt_answer(question_number: int) -> int:
 def administer_test_node(state: QuizState) -> dict:
     """Administer the quiz interactively and collect the user's answers.
 
-    Reads state: questions, enabled_topics.
-    Writes state: user_answers (option index 0-3 for each question, in order).
+    Reads state: questions, enabled_topics, timer_enabled, time_limit_minutes,
+        timer_grace_seconds.
+    Writes state: user_answers (option index 0-3 for each question, in order),
+        and — when the timer is enabled — duration_seconds and timed_out.
+
+    When ``timer_enabled`` is set (from topics.yaml via load_config), the CLI
+    prints the time limit up front and, keeping it simple, enforces it only at
+    the end: after the last answer it records how long the run took and flags
+    ``timed_out`` when the elapsed time exceeds the limit plus the grace window.
+    There is no live countdown in the CLI (that's the web UI's job). When the
+    timer is disabled the node behaves exactly as before.
 
     Raises:
         SystemExit: if the user chooses to quit and confirms.
@@ -77,6 +92,16 @@ def administer_test_node(state: QuizState) -> dict:
     names = _topic_names(state.get("enabled_topics") or [])
     total = len(questions)
 
+    timer_enabled = bool(state.get("timer_enabled"))
+    minutes = state.get("time_limit_minutes") or 0
+    started_at = None
+    if timer_enabled:
+        print(
+            f"\n⏱ Timed quiz: you have {minutes} minute(s) for all {total} "
+            f"questions. The limit is checked when you finish."
+        )
+        started_at = now_fn()
+
     answers: list[int] = []
     for i, question in enumerate(questions):
         topic_name = names.get(question["topic_id"], question["topic_id"])
@@ -84,4 +109,15 @@ def administer_test_node(state: QuizState) -> dict:
         print(_format_question(i, total, question, topic_name))
         answers.append(_prompt_answer(i + 1))
 
-    return {"user_answers": answers}
+    result: dict = {"user_answers": answers}
+    if timer_enabled and started_at is not None:
+        elapsed = int((now_fn() - started_at).total_seconds())
+        grace = state.get("timer_grace_seconds") or 0
+        timed_out = elapsed > minutes * 60 + grace
+        result["duration_seconds"] = elapsed
+        result["timed_out"] = timed_out
+        mm, ss = divmod(elapsed, 60)
+        suffix = "  — ⏰ OVER THE TIME LIMIT" if timed_out else ""
+        print(f"\n⏱ Time taken: {mm:02d}:{ss:02d}{suffix}")
+
+    return result
