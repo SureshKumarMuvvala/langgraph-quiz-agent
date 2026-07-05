@@ -13,3 +13,9 @@ attempts/*.json
 
 # Build logs
 build_logs/
+
+#Vibe coding
+prompts/
+prompts2/
+prompts3/
+build*.sh
