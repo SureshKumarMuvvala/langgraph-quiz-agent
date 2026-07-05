@@ -26,6 +26,50 @@ def test_topic_rows_shapes_every_topic():
     assert rows == [{"id": "a", "name": "A", "completed": True}]
 
 
+def test_topic_groups_splits_and_preserves_order():
+    config = {"topics": [
+        {"id": "a", "name": "A", "completed": True},
+        {"id": "b", "name": "B", "completed": False},
+        {"id": "c", "name": "C", "completed": True},
+    ]}
+    completed, not_covered = ui_helpers.topic_groups(config)
+    assert [r["id"] for r in completed] == ["a", "c"]
+    assert [r["id"] for r in not_covered] == ["b"]
+
+
+def test_completed_topic_ids_and_progress_summary():
+    config = {"topics": [
+        {"id": "overview", "name": "O", "completed": True},
+        {"id": "graph_api", "name": "G", "completed": True},
+        {"id": "memory", "name": "M", "completed": False},
+    ]}
+    assert ui_helpers.completed_topic_ids(config) == ["overview", "graph_api"]
+    summary = ui_helpers.progress_summary(config)
+    assert "2/3 topics completed" in summary
+    assert "overview, graph_api" in summary
+
+
+def test_progress_summary_no_completed_topics():
+    config = {"topics": [{"id": "a", "name": "A", "completed": False}]}
+    summary = ui_helpers.progress_summary(config)
+    assert "0/1" in summary and "none yet" in summary
+
+
+def test_completion_percent_rounds_and_guards_empty():
+    assert ui_helpers.completion_percent({"topics": [
+        {"id": "a", "name": "A", "completed": True},
+        {"id": "b", "name": "B", "completed": False},
+        {"id": "c", "name": "C", "completed": False},
+    ]}) == 33
+    assert ui_helpers.completion_percent({}) == 0
+
+
+def test_latest_score_returns_last_or_none():
+    assert ui_helpers.latest_score([]) is None
+    attempts = [{"score": 0.5}, {"score": 0.9}]
+    assert ui_helpers.latest_score(attempts) == 0.9
+
+
 def test_split_code_segments_separates_fenced_code():
     text = "Given this code:\n```python\nx = 1\n```\nWhat is x?"
     segments = ui_helpers.split_code_segments(text)

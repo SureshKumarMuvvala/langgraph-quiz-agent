@@ -1,16 +1,19 @@
 # UI Sitemap — Streamlit app (`app.py`)
 
-The web UI is a thin rendering shell over `QuizService`. It has **four screens**
-driven by a single `st.session_state["view"]` string (`"start"`, `"quiz"`,
-`"results"`, `"history"`), dispatched by `main()`. A persistent sidebar
-(`_render_sidebar`) offers **🏠 Home** (resets any in-flight quiz → `start`) and
-**📊 History** (→ `history`) from every screen. All logic that isn't Streamlit
-rendering lives in `src/ui_helpers.py`; every backend call goes through one
-`QuizService` held in `st.session_state.service`.
+The web UI is a thin rendering shell over `QuizService`. It has **five screens**
+driven by a single `st.session_state["view"]` string (`"start"`, `"progress"`,
+`"quiz"`, `"results"`, `"history"`), dispatched by `main()`. A persistent sidebar
+(`_render_sidebar`) offers **🏠 Home** (resets any in-flight quiz → `start`),
+**📚 Course progress** (→ `progress`), and **📊 History** (→ `history`) from
+every screen, plus a global **⚙️ Settings** section (`_render_settings`) holding
+the LLM-provider selector. All logic that isn't Streamlit rendering lives in
+`src/ui_helpers.py`; every backend call goes through one `QuizService` held in
+`st.session_state.service`.
 
 ```mermaid
 flowchart TD
     Home["Home / Start (view = start)"]
+    Progress["Course progress (view = progress)"]
     Quiz["Quiz (view = quiz)"]
     Results["Results (view = results)"]
     History["History (view = history)"]
@@ -20,10 +23,17 @@ flowchart TD
     Quiz -->|"Submit quiz -> submit_answers()"| Results
     Results -->|"Retake quiz (reset + Home)"| Home
     Results -->|"View history"| History
-    History -->|"Sidebar: Home (reset)"| Home
-    Home -->|"Sidebar: History"| History
-    Quiz -->|"Sidebar: Home (reset) / History"| Home
-    Results -->|"Sidebar: Home / History"| History
+
+    subgraph Sidebar["Sidebar (global) — nav + ⚙️ Settings provider selector"]
+        direction LR
+        navHome["🏠 Home (reset)"]
+        navProgress["📚 Course progress"]
+        navHistory["📊 History"]
+    end
+
+    Sidebar -.->|"🏠 Home (reset)"| Home
+    Sidebar -.->|"📚 Course progress"| Progress
+    Sidebar -.->|"📊 History"| History
 ```
 
 ## Shared session_state keys (`_init_state`)
@@ -32,8 +42,9 @@ Seeded once per browser session:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `view` | `"start"` | Which screen is active. |
-| `provider` | `"anthropic"` | Selected LLM provider. |
+| `view` | `"start"` | Which screen is active (`start`/`progress`/`quiz`/`results`/`history`). |
+| `provider` | resolved (`_default_provider` → `llm.resolve_provider()`) | Selected LLM provider; set by the sidebar selectbox, read by `start_quiz`. |
+| `provider_select` | (widget) | Backing key for the sidebar provider selectbox. |
 | `session_id` | `None` | Server-side quiz id from `start_quiz`. |
 | `questions` | `[]` | Answer-stripped questions for the current quiz. |
 | `answers` | `{}` | `q_index -> chosen option index`. |
@@ -47,37 +58,96 @@ Seeded once per browser session:
 
 ---
 
+## Sidebar (global) — nav + Settings (`_render_sidebar` / `_render_settings`)
+
+Rendered on **every** screen, above the dispatched view.
+
+**Navigation buttons:**
+- **🏠 Home** — `_reset_quiz()` then `view = "start"`.
+- **📚 Course progress** — `view = "progress"` (no reset; a quiz stays in flight).
+- **📊 History** — `view = "history"`.
+
+**⚙️ Settings** (`_render_settings`, below an `st.divider()`):
+- **LLM provider selectbox** — `st.selectbox` over `("anthropic", "openai")`,
+  `key="provider_select"`, its index seeded from `st.session_state.provider`;
+  the choice is written back to `st.session_state.provider` so it persists across
+  page switches.
+- **Model caption** — `ui_helpers.PROVIDER_CAPTIONS[provider]`
+  (`Claude Sonnet 4.6` / `GPT-4o mini`).
+- **Missing-key warning** — if `llm.missing_key_message(provider)` is non-None, a
+  compact `⚠️ …` caption reusing the same friendly text `get_llm` would raise
+  (does not block navigation).
+- **In-quiz notice** — while a quiz is in progress (`view == "quiz"` and a live
+  `session_id`), a caption `Applies to your next quiz.` — changing the provider
+  never disturbs the in-flight session, only the next `start_quiz`.
+
+**Default provider:** `_default_provider()` defers to `llm.resolve_provider()`
+(precedence: `LLM_PROVIDER` env → `llm.provider` in `topics.yaml` → `anthropic`),
+falling back to `anthropic` if resolution raises. The UI never duplicates that
+logic.
+
+---
+
 ## Screen 1 — Home / Start (`_render_start`)
 
-**Purpose:** show read-only course progress from `topics.yaml`, let the learner
-pick a provider, and start a new 20-question quiz.
+**Purpose:** a lean landing screen — a one-line progress summary, the latest
+score if any, and a prominent Start button. (The full checklist moved to Course
+progress; the provider selector moved to the sidebar.)
 
 **Visible elements:**
 - **Title + caption** — `🧠 LangGraph Quiz Agent`; caption names the
   `PASS_THRESHOLD` (rendered as `70%`).
-- **Course progress panel** (`_render_progress_panel`):
-  - `st.progress` bar showing `done of total topics completed`
-    (`ui_helpers.completion_stats`).
-  - One row per topic (`ui_helpers.topic_rows`): `✅`/`⬜` + `**id** — name`.
-- **Provider selector** — `st.radio` over `("anthropic", "openai")`, horizontal,
-  with captions from `ui_helpers.PROVIDER_CAPTIONS`
-  (`Claude Sonnet 4.6` / `GPT-4o mini`).
+- **Compact progress summary** — a single caption from
+  `ui_helpers.progress_summary(config)`, e.g.
+  `📚 2/18 topics completed — quiz will cover: overview, graph_api` (enabled
+  topic ids only).
+- **Latest score** — `st.metric("Latest score", "{score:.0%}")` when at least one
+  attempt exists (`ui_helpers.latest_score` over `_service().history()`);
+  omitted otherwise.
 - **Start quiz button** (`type="primary"`) — shows a
   `st.spinner("Generating 20 questions...")` while it runs.
 
-**Backend call:** `_service().start_quiz(provider)` → returns
+**Backend call:** `_service().start_quiz(provider)` with
+`provider = st.session_state.provider` (from the sidebar) → returns
 `session_id`, `attempt_number`, `questions` (answer key stripped),
-`enabled_topics`, `previous_gaps`.
+`enabled_topics`, `previous_gaps`. Also reads `_service().history()` for the
+latest score.
 
 **State reads:** `provider`. **State writes on start:** `session_id`,
 `questions`, `answers = {}`, `q_index = 0`, `start_meta`, `view = "quiz"`, then
-`st.rerun()`. The radio also writes `provider` on every render.
+`st.rerun()`.
 
-**Error states:** progress panel wraps `load_config()` and the start button
-wraps `start_quiz()`; any exception renders via `st.error(friendly_error(exc))` —
-e.g. a missing key surfaces as
+**Error states:** the summary wraps `load_config()` and the start button wraps
+`start_quiz()`; any exception renders via `st.error(friendly_error(exc))` — e.g.
+a missing key surfaces as
 `Missing API key for LLM provider 'anthropic': set ANTHROPIC_API_KEY ...`,
-never a stack trace.
+never a stack trace. A failing `history()` read is swallowed (no metric shown)
+so it can never block starting a quiz.
+
+---
+
+## Screen 1b — Course progress (`_render_progress`)
+
+**Purpose:** the full read-only course map from `topics.yaml` — a completion bar
+plus every topic grouped into Completed / Not yet covered.
+
+**Visible elements:**
+- **Title** `📚 Course progress` and a caption explaining flags are flipped
+  `completed: true` in `topics.yaml` as the course progresses (read-only here).
+- **Completion bar** — `st.progress` showing
+  `done of total topics completed (pct%)` (`ui_helpers.completion_stats` +
+  `ui_helpers.completion_percent`).
+- **Grouped checklist** (`ui_helpers.topic_groups`, `_render_topic_group`):
+  - **✅ Completed (N)** — one `✅ **id** — name` row per completed topic.
+  - **⬜ Not yet covered (N)** — one `⬜ **id** — name` row per remaining topic.
+  - Each group preserves `topics.yaml` order; an empty group shows `— none —`.
+
+**Backend call:** `load_config()` only (no service call).
+
+**State reads:** none. **State writes:** none (read-only; navigation is via the
+sidebar).
+
+**Error states:** `load_config()` wrapped in `st.error(friendly_error(exc))`.
 
 ---
 
@@ -184,7 +254,8 @@ sidebar only).
 ## Rebuild checklist
 
 To reconstruct the UI from this document: seed the `_init_state` keys; render the
-sidebar with Home/History; dispatch on `view`; for each screen, wire the listed
+sidebar with Home/Course progress/History nav plus the ⚙️ Settings provider
+selector; dispatch on `view`; for each screen, wire the listed
 `QuizService` call, read/write the listed session_state keys, and wrap every
 backend call in `try/except` → `st.error(ui_helpers.friendly_error(exc))`. Keep
 all non-render logic in `src/ui_helpers.py`; never call a node or the graph from

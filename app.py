@@ -6,17 +6,19 @@ logic lives in ``src/ui_helpers.py`` so it stays unit-testable. Run with::
 
     uv run streamlit run app.py
 
-Four screens, driven by ``st.session_state["view"]``: HOME/START (course
-progress + provider + start), QUIZ (one question at a time), RESULTS (score,
-per-topic accuracy, wrong-answer review, study plan), and HISTORY (past
-attempts + score trend).
+Screens driven by ``st.session_state["view"]``: HOME/START (lean summary +
+start), COURSE PROGRESS (grouped read-only topic checklist), QUIZ (one question
+at a time), RESULTS (score, per-topic accuracy, wrong-answer review, study
+plan), and HISTORY (past attempts + score trend). The sidebar carries the
+Home / Course progress / History nav plus a global ⚙️ Settings provider
+selector.
 """
 
 from __future__ import annotations
 
 import streamlit as st
 
-from src import ui_helpers
+from src import llm, ui_helpers
 from src.config import enabled_topics, load_config
 from src.service import QuizService
 
@@ -38,10 +40,22 @@ def _service() -> QuizService:
     return st.session_state.service
 
 
+def _default_provider() -> str:
+    """Resolve the initial provider from the existing precedence (env / topics.yaml).
+
+    Never duplicates the resolution logic — defers to ``src.llm``; falls back to
+    the anthropic default if resolution somehow raises so the UI always loads.
+    """
+    try:
+        return llm.resolve_provider()
+    except Exception:  # noqa: BLE001 — a bad config must not break page load
+        return "anthropic"
+
+
 def _init_state() -> None:
     """Seed the session_state keys the views rely on, once per session."""
     st.session_state.setdefault("view", "start")
-    st.session_state.setdefault("provider", "anthropic")
+    st.session_state.setdefault("provider", _default_provider())
     st.session_state.setdefault("session_id", None)
     st.session_state.setdefault("questions", [])
     st.session_state.setdefault("answers", {})
@@ -63,25 +77,75 @@ def _reset_quiz() -> None:
 # --------------------------------------------------------------------------- #
 # Sidebar
 # --------------------------------------------------------------------------- #
+def _render_settings() -> None:
+    """Global ⚙️ Settings: the persistent LLM-provider selector.
+
+    The choice lives in ``st.session_state.provider`` so it survives page
+    switches, and is passed to ``start_quiz`` only when the NEXT quiz starts —
+    changing it mid-quiz never touches the in-flight session.
+    """
+    st.divider()
+    st.subheader("⚙️ Settings")
+    provider = st.selectbox(
+        "LLM provider",
+        PROVIDERS,
+        index=PROVIDERS.index(st.session_state.provider),
+        key="provider_select",
+    )
+    st.session_state.provider = provider
+    st.caption(ui_helpers.PROVIDER_CAPTIONS[provider])
+
+    warning = llm.missing_key_message(provider)
+    if warning:
+        st.caption(f"⚠️ {warning}")
+
+    quiz_in_progress = st.session_state.view == "quiz" and st.session_state.session_id
+    if quiz_in_progress:
+        st.caption("Applies to your next quiz.")
+
+
 def _render_sidebar() -> None:
-    """Global navigation: jump home (new quiz) or to the history view."""
+    """Global navigation (Home / Course progress / History) plus Settings."""
     with st.sidebar:
         st.header("LangGraph Quiz")
         if st.button("🏠 Home", use_container_width=True):
             _reset_quiz()
             st.session_state.view = "start"
             st.rerun()
+        if st.button("📚 Course progress", use_container_width=True):
+            st.session_state.view = "progress"
+            st.rerun()
         if st.button("📊 History", use_container_width=True):
             st.session_state.view = "history"
             st.rerun()
 
+        _render_settings()
+
 
 # --------------------------------------------------------------------------- #
-# HOME / START
+# COURSE PROGRESS
 # --------------------------------------------------------------------------- #
-def _render_progress_panel() -> None:
-    """Read-only course-progress panel from topics.yaml (flags flipped in file)."""
-    st.subheader("Course progress")
+def _render_topic_group(header: str, rows: list[dict], icon: str) -> None:
+    """Render one grouped section of the progress checklist."""
+    st.subheader(f"{header} ({len(rows)})")
+    if not rows:
+        st.caption("— none —")
+        return
+    for row in rows:
+        st.markdown(f"{icon} **{row['id']}** — {row['name']}")
+
+
+def _render_progress() -> None:
+    """COURSE PROGRESS: read-only completion bar + grouped topic checklist.
+
+    Flags come from topics.yaml (flipped in the file as the course progresses);
+    this page never writes them.
+    """
+    st.title("📚 Course progress")
+    st.caption(
+        "Topics are flagged `completed: true` in topics.yaml as the course "
+        "progresses — this view is read-only."
+    )
     try:
         config = load_config()
     except Exception as exc:  # noqa: BLE001 — surface config problems, not traces
@@ -89,33 +153,44 @@ def _render_progress_panel() -> None:
         return
 
     done, total = ui_helpers.completion_stats(config)
-    st.progress(done / total if total else 0.0, text=f"{done} of {total} topics completed")
-    for row in ui_helpers.topic_rows(config):
-        icon = "✅" if row["completed"] else "⬜"
-        st.markdown(f"{icon} **{row['id']}** — {row['name']}")
+    pct = ui_helpers.completion_percent(config)
+    st.progress(
+        done / total if total else 0.0,
+        text=f"{done} of {total} topics completed ({pct}%)",
+    )
+
+    completed, not_covered = ui_helpers.topic_groups(config)
+    _render_topic_group("✅ Completed", completed, "✅")
+    _render_topic_group("⬜ Not yet covered", not_covered, "⬜")
 
 
+# --------------------------------------------------------------------------- #
+# HOME / START
+# --------------------------------------------------------------------------- #
 def _render_start() -> None:
-    """HOME: title, progress panel, provider selector, and the start button."""
+    """HOME: title, one-line summary, latest score, and the start button."""
     st.title("🧠 LangGraph Quiz Agent")
     st.caption(
         "Quiz yourself on the LangGraph topics you've completed. Score below "
         f"{PASS_THRESHOLD:.0%} and you'll get a targeted study plan."
     )
 
-    _render_progress_panel()
+    try:
+        config = load_config()
+    except Exception as exc:  # noqa: BLE001 — surface config problems, not traces
+        st.error(ui_helpers.friendly_error(exc))
+    else:
+        st.caption(ui_helpers.progress_summary(config))
 
-    st.subheader("Start a new quiz")
-    provider = st.radio(
-        "LLM provider",
-        PROVIDERS,
-        index=PROVIDERS.index(st.session_state.provider),
-        captions=[ui_helpers.PROVIDER_CAPTIONS[p] for p in PROVIDERS],
-        horizontal=True,
-    )
-    st.session_state.provider = provider
+    try:
+        latest = ui_helpers.latest_score(_service().history())
+    except Exception:  # noqa: BLE001 — a history read must not block starting a quiz
+        latest = None
+    if latest is not None:
+        st.metric("Latest score", f"{latest:.0%}")
 
     if st.button("Start quiz", type="primary"):
+        provider = st.session_state.provider
         try:
             with st.spinner("Generating 20 questions..."):
                 payload = _service().start_quiz(provider)
@@ -336,6 +411,8 @@ def main() -> None:
         _render_results()
     elif view == "history":
         _render_history()
+    elif view == "progress":
+        _render_progress()
     else:
         _render_start()
 

@@ -116,6 +116,25 @@ def provider_model(provider: str | None = None) -> str:
     return _PROVIDER_MODELS[resolve_provider(provider)]
 
 
+def missing_key_message(provider: str | None = None) -> str | None:
+    """Friendly "missing API key" message for the resolved provider, or None.
+
+    Same text ``get_llm`` would raise, but returned rather than raised so a UI
+    can show a compact, non-fatal warning without constructing the model. Loads
+    .env first, then checks only the SELECTED provider's key var. Returns None
+    when the key is present.
+    """
+    load_dotenv()
+    name = resolve_provider(provider)
+    key_var = _PROVIDER_KEY_VARS[name]
+    if os.getenv(key_var):
+        return None
+    return (
+        f"Missing API key for LLM provider '{name}': set {key_var} in "
+        f"your .env (only the selected provider's key is required)."
+    )
+
+
 def get_llm() -> ChatAnthropic | ChatOpenAI:
     """Construct the chat model for the resolved provider.
 
@@ -126,14 +145,10 @@ def get_llm() -> ChatAnthropic | ChatOpenAI:
         RuntimeError: if the selected provider's API-key env var is unset,
             naming the exact variable to set.
     """
-    load_dotenv()
+    message = missing_key_message()
+    if message:
+        raise RuntimeError(message)
     name = resolve_provider()
-    key_var = _PROVIDER_KEY_VARS[name]
-    if not os.getenv(key_var):
-        raise RuntimeError(
-            f"Missing API key for LLM provider '{name}': set {key_var} in "
-            f"your .env (only the selected provider's key is required)."
-        )
     model = _PROVIDER_MODELS[name]
     if name == "anthropic":
         return ChatAnthropic(model=model, temperature=0.7)

@@ -45,6 +45,47 @@ def topic_rows(config: dict) -> list[dict]:
     ]
 
 
+def topic_groups(config: dict) -> tuple[list[dict], list[dict]]:
+    """Split topic rows into (completed, not_covered) for the Course-progress page.
+
+    Preserves the topics.yaml order within each group; the UI renders the
+    completed group first.
+    """
+    rows = topic_rows(config)
+    completed = [r for r in rows if r["completed"]]
+    not_covered = [r for r in rows if not r["completed"]]
+    return completed, not_covered
+
+
+def completed_topic_ids(config: dict) -> list[str]:
+    """Return the ids of the completed topics — the ids the quiz will draw from."""
+    return [r["id"] for r in topic_rows(config) if r["completed"]]
+
+
+def progress_summary(config: dict) -> str:
+    """One-line Home summary: completion count plus the enabled topic ids.
+
+    e.g. "📚 2/18 topics completed — quiz will cover: overview, graph_api".
+    """
+    done, total = completion_stats(config)
+    ids = completed_topic_ids(config)
+    covers = ", ".join(ids) if ids else "none yet"
+    return f"📚 {done}/{total} topics completed — quiz will cover: {covers}"
+
+
+def completion_percent(config: dict) -> int:
+    """Whole-number completion percentage (0 when there are no topics)."""
+    done, total = completion_stats(config)
+    return round(done / total * 100) if total else 0
+
+
+def latest_score(attempts: list[dict]) -> float | None:
+    """Return the most recent attempt's score (attempts are oldest-first), or None."""
+    if not attempts:
+        return None
+    return float(attempts[-1].get("score", 0.0))
+
+
 def split_code_segments(text: str) -> list[tuple[str, str]]:
     """Split question text into ordered ("text"|"code", content) segments.
 

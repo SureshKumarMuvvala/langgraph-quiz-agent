@@ -15,7 +15,8 @@ Each beat has a **Talking point** — the one technical sentence to say out loud
       `graph_api`) — a small enabled set makes the gap analysis easy to read.
 - [ ] Decide which provider to demo live: **anthropic** (`claude-sonnet-4-6`) is
       the default; mention you can flip to **openai** (`gpt-4o-mini`) with one
-      radio click and no code change.
+      change in the **⚙️ Settings** provider selectbox in the sidebar — no code
+      change.
 - [ ] Optional: clear `attempts/` so the history trend starts clean, OR keep one
       prior attempt so History has something to show immediately.
 - [ ] Launch the UI:
@@ -26,15 +27,19 @@ Each beat has a **Talking point** — the one technical sentence to say out loud
 
 ---
 
-## Beat 1 — Flip a topic flag live (45s)
+## Beat 1 — Open on Course progress, flip a topic flag live (45s)
 
-Open `topics.yaml` in your editor and flip one more topic to `completed: true`
-(e.g. `state_reducers`), save, and refresh the Home screen. The **Course
-progress** panel updates its bar and the topic's `⬜` becomes `✅`.
+Start on the **📚 Course progress** page (sidebar) — "here's where I track the
+course." It shows the completion bar with a percentage and every topic grouped
+into **✅ Completed** and **⬜ Not yet covered**. Now open `topics.yaml` in your
+editor, flip one more topic to `completed: true` (e.g. `state_reducers`), save,
+and reload the page: the bar ticks up and the topic jumps from the **Not yet
+covered** group into **Completed**.
 
 > **Talking point:** "The quiz only ever draws from topics I've flagged
 > `completed: true` in `topics.yaml` — `enabled_topics` filters that list, so the
-> agent never quizzes me on material I haven't covered."
+> agent never quizzes me on material I haven't covered. This page is read-only;
+> the flags live in the file."
 
 *(For the rest of the demo you can flip it back to two topics so the fail is
 easy to steer.)*
@@ -43,9 +48,12 @@ easy to steer.)*
 
 ## Beat 2 — Start the quiz (30s)
 
-On **Home**, confirm the provider radio (leave it on **anthropic**), then click
-**Start quiz**. A spinner reads "Generating 20 questions…"; then the Quiz screen
-shows question 1 of 20.
+In the sidebar's **⚙️ Settings**, confirm the **LLM provider** selectbox (leave
+it on **anthropic** — its caption reads `Claude Sonnet 4.6`). Go to **🏠 Home**:
+it's a lean landing screen — a one-line `📚 2/18 topics completed — quiz will
+cover: …` summary and your latest score if you've taken one. Click **Start
+quiz**; a spinner reads "Generating 20 questions…", then the Quiz screen shows
+question 1 of 20.
 
 > **Talking point:** "Questions are generated fresh every run by Claude through
 > `.with_structured_output(QuizSet)` — a Pydantic schema that forces exactly 20

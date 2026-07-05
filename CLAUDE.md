@@ -106,13 +106,22 @@ Streamlit-free logic (completion counting, question code-block splitting,
 recommendation grouping, per-topic rows, history shaping, friendly errors) lives
 in `src/ui_helpers.py` so it stays unit-testable.
 
-Four screens driven by `st.session_state["view"]`: HOME/START (read-only course
-progress from topics.yaml, provider selector, start button), QUIZ (one question
-at a time, answers accumulate, submit only when all 20 are answered), RESULTS
-(score metric, pass/fail banner at the 70% threshold, per-topic accuracy chart,
-wrong-answer review, and — on a fail — 3 video + 3 article recommendation cards),
-and HISTORY (attempt table + score trend). A missing API key surfaces as a
-friendly `st.error` naming the env var, not a stack trace.
+Navigation: a persistent sidebar carries **Home**, **Course progress**, and
+**History** nav plus a global **⚙️ Settings** section holding the LLM provider
+selector (persisted in `st.session_state["provider"]`, defaulted via
+`src.llm.resolve_provider()`, passed to `start_quiz` on the NEXT quiz only —
+changing it mid-quiz never touches the in-flight session).
+
+Five screens driven by `st.session_state["view"]`: HOME/START (lean: title, a
+one-line completion summary, latest score, start button), COURSE PROGRESS
+(read-only course map from topics.yaml — completion bar with percentage plus
+topics grouped into Completed / Not yet covered; flags are flipped in the file),
+QUIZ (one question at a time, answers accumulate, submit only when all 20 are
+answered), RESULTS (score metric, pass/fail banner at the 70% threshold,
+per-topic accuracy chart, wrong-answer review, and — on a fail — 3 video +
+3 article recommendation cards), and HISTORY (attempt table + score trend). A
+missing API key surfaces as a friendly `st.error` (or a compact sidebar warning
+caption), not a stack trace.
 
 Tests: `tests/test_ui_helpers.py` unit-tests the pure helpers;
 `tests/test_ui.py` uses `streamlit.testing.v1.AppTest` with `QuizService`
